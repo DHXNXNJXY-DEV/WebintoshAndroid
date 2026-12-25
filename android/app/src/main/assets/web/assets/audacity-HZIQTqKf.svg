@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1c1d20" />
+      <stop offset="50%" stop-color="#121214" />
+      <stop offset="100%" stop-color="#0b0b0d" />
+    </linearGradient>
+    <linearGradient id="blueCup" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2250e0" />
+      <stop offset="55%" stop-color="#1540cc" />
+      <stop offset="100%" stop-color="#0f2ea0" />
+    </linearGradient>
+    <linearGradient id="waveYellow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f7e84a" />
+      <stop offset="50%" stop-color="#e9d233" />
+      <stop offset="100%" stop-color="#e0c224" />
+    </linearGradient>
+    <linearGradient id="waveOrange" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f28d1e" />
+      <stop offset="100%" stop-color="#e06214" />
+    </linearGradient>
+    <linearGradient id="waveRed" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#e53924" />
+      <stop offset="100%" stop-color="#c91f14" />
+    </linearGradient>
+  </defs>
+
+  <!-- Round macOS icon with clean small white border matching sibling icon scale -->
+  <circle
+    cx="128"
+    cy="128"
+    r="115"
+    fill="url(#bg)"
+    stroke="#ffffff"
+    stroke-width="6"
+  />
+
+  <g transform="translate(128 128) scale(1.05) translate(-128 -128)">
+    <!-- Inner vibrant yellow outer waveform -->
+    <path
+      d="M82 140
+         C84 128, 92 111, 102 103
+         C106 100, 109 94, 113 94
+         C117 94, 119 107, 121 107
+         C123 107, 125 88, 128 88
+         C131 88, 134 106, 139 109
+         C144 111, 148 92, 152 92
+         C156 92, 157 109, 161 112
+         C166 116, 171 116, 175 123
+         L175 162
+         C171 174, 165 184, 157 183
+         C151 182, 149 178, 144 182
+         C138 188, 134 198, 127 198
+         C120 198, 117 189, 110 189
+         C102 189, 98 184, 92 178
+         C86 172, 81 156, 82 140 Z"
+      fill="url(#waveYellow)"
+    />
+
+    <!-- Orange jagged mid-frequency waveform spikes -->
+    <path
+      d="M82 148
+         L88 134 L94 150 L99 124 L105 151 L110 112 L117 148 L122 104 L128 146 L133 111 L139 149 L145 117 L151 148 L156 121 L162 150 L167 132 L174 148
+         L174 156
+         L168 172 L162 158 L156 180 L150 160 L144 181 L139 158 L133 186 L127 160 L121 189 L116 158 L110 184 L104 160 L99 179 L93 158 L87 170 L82 154 Z"
+      fill="url(#waveOrange)"
+    />
+
+    <!-- Deep red center core waveform -->
+    <path
+      d="M82 150
+         L86 144 L91 152 L96 141 L101 151 L106 139 L111 151 L117 136 L123 150 L128 138 L134 150 L139 139 L145 151 L151 142 L156 151 L162 144 L167 152 L174 149
+         L174 157
+         L167 162 L162 156 L156 165 L151 156 L145 166 L139 156 L134 166 L128 156 L123 168 L117 155 L111 165 L106 156 L101 164 L96 156 L91 162 L86 156 L82 154 Z"
+      fill="url(#waveRed)"
+    />
+
+    <!-- Left earcup outer dome -->
+    <path
+      d="M72 110
+         C54 114, 42 132, 42 152
+         C42 173, 55 190, 72 193
+         L72 110 Z"
+      fill="url(#blueCup)"
+    />
+    <!-- Left earcup white inner cushion stripe -->
+    <path d="M72 111 L78 112 L78 192 L72 192 Z" fill="#f3f5f8" />
+    <!-- Left earcup blue inner baffle -->
+    <path d="M78 112 L84 113 L84 191 L78 192 Z" fill="#1742cf" />
+    <!-- Subtle dark divider crease -->
+    <rect x="71" y="110" width="1.5" height="83" fill="#0d226e" opacity="0.55" />
+
+    <!-- Right earcup outer dome -->
+    <path
+      d="M184 110
+         C202 114, 214 132, 214 152
+         C214 173, 201 190, 184 193
+         L184 110 Z"
+      fill="url(#blueCup)"
+    />
+    <!-- Right earcup white inner cushion stripe -->
+    <path d="M178 112 L184 111 L184 192 L178 192 Z" fill="#f3f5f8" />
+    <!-- Right earcup blue inner baffle -->
+    <path d="M172 113 L178 112 L178 192 L172 191 Z" fill="#1742cf" />
+    <!-- Subtle dark divider crease -->
+    <rect x="183.5" y="110" width="1.5" height="83" fill="#0d226e" opacity="0.55" />
+
+    <!-- Royal blue headphone arch connecting both earcups -->
+    <path
+      d="M60 116
+         C60 72, 90 50, 128 50
+         C166 50, 196 72, 196 116
+         L182 117
+         C181 80, 158 63, 128 63
+         C98 63, 75 80, 74 117 Z"
+      fill="url(#blueCup)"
+    />
+    <!-- Subtle top highlight on headband -->
+    <path
+      d="M67 110
+         C68 74, 94 54, 128 54
+         C162 54, 188 74, 189 110"
+      fill="none"
+      stroke="#5b84ff"
+      stroke-width="2"
+      stroke-linecap="round"
+      opacity="0.38"
+    />
+  </g>
+</svg>

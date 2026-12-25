@@ -1,0 +1,6 @@
+{
+  "name": "macOS Catalina",
+  "description": "Interactive macOS Catalina 10.15 desktop interface with working windows, Dock, menu bar, Spotlight, Launchpad, Notification Center, and built-in apps.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
