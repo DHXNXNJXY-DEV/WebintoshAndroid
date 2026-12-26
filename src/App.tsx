@@ -2397,6 +2397,7 @@ export default function App() {
             onLiveDraftsChange={setVsCodeLiveDrafts}
             onOpenInSafari={(fileId) => openApp('safari', { fileId, seq: Date.now() })}
             onOpenFinderDialog={setFinderOpenReq}
+            onPrepareFile={prepareAndroidFile}
             onImportComputerFiles={(pickedFiles) =>
               void copyExternalFiles('f-doc-folder-projects', pickedFiles, { launchAppId: 'vscode' })
             }
@@ -4090,6 +4091,7 @@ export default function App() {
           request={finderOpenReq}
           files={allFiles}
           lang={lang}
+          onPrepareFile={prepareAndroidFile}
           onClose={() => setFinderOpenReq(null)}
         />
 

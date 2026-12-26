@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { AppId, FileItem } from '../../types/os';
 import { isImageFile, isVideoFile } from '../../utils/fileAssociations';
+import { AndroidFsEntry, AndroidFsRoots, getAndroidFileBridge } from '../../utils/androidBridge';
 
 interface PhotosAppProps {
   files: FileItem[];
@@ -299,9 +300,24 @@ export const PhotosApp: React.FC<PhotosAppProps> = ({
     }
   }, [persisted]);
 
-  // Library strictly reflects real files in OS (no pre-seeded sample photos)
+  const androidFb = useMemo(() => getAndroidFileBridge(), []);
+  const [androidRefreshTick, setAndroidRefreshTick] = useState(0);
+
+  useEffect(() => {
+    if (!androidFb) return;
+    const prev = window.__onAndroidStoragePermissionChanged;
+    window.__onAndroidStoragePermissionChanged = () => {
+      prev?.();
+      setAndroidRefreshTick((v) => v + 1);
+    };
+    return () => {
+      window.__onAndroidStoragePermissionChanged = prev;
+    };
+  }, [androidFb]);
+
+  // Library strictly reflects real files in OS (plus Android Pictures/DCIM/Downloads on APK)
   const allPhotos = useMemo<PhotoRecord[]>(() => {
-    return files
+    const virtual = files
       .filter((f) => f.parentId !== 'trash' && f.kind !== 'folder' && (isImageFile(f) || isVideoFile(f)))
       .map((f): PhotoRecord => {
         const isVid = isVideoFile(f);
@@ -325,7 +341,55 @@ export const PhotosApp: React.FC<PhotosAppProps> = ({
         };
       })
       .filter((p) => Boolean(p.src));
-  }, [files]);
+
+    if (!androidFb) return virtual;
+
+    const seen = new Set(virtual.map((p) => p.src));
+    const androidRecords: PhotoRecord[] = [];
+    const addDirEntries = (json: string, locLabel: string) => {
+      try {
+        const entries = JSON.parse(json) as AndroidFsEntry[];
+        for (const e of entries) {
+          if (e.isDir || (e.kind !== 'image' && e.kind !== 'video')) continue;
+          if (!e.contentUrl || seen.has(e.contentUrl)) continue;
+          seen.add(e.contentUrl);
+          androidRecords.push({
+            id: `file:android:${e.path}`,
+            title: e.name.replace(/\.[^.]+$/, ''),
+            filename: e.name,
+            src: e.contentUrl,
+            kind: e.kind === 'video' ? 'video' : 'image',
+            dateIso: new Date(e.modifiedMs || Date.now()).toISOString(),
+            dateLabel: e.modified || 'Recently Added',
+            location: locLabel,
+            camera: e.kind === 'video' ? 'Device Video' : 'Device Photo',
+            lens: e.mimeType || (e.kind === 'video' ? 'video/mp4' : 'image/*'),
+            dimensions: 'Original Resolution',
+            sizeLabel: e.size || '--',
+            orientation: 'landscape',
+            fileId: `android:${e.path}`,
+          });
+        }
+      } catch {
+        // ignore invalid json
+      }
+    };
+
+    try {
+      const roots = JSON.parse(androidFb.getRootsJson()) as AndroidFsRoots;
+      addDirEntries(androidFb.listRecentsJson(), 'Android · Recents');
+      if (roots.pictures) addDirEntries(androidFb.listDirectoryJson(roots.pictures), 'Android · Pictures');
+      if (roots.downloads) addDirEntries(androidFb.listDirectoryJson(roots.downloads), 'Android · Downloads');
+      if (roots.storageRoot) {
+        addDirEntries(androidFb.listDirectoryJson(`${roots.storageRoot}/DCIM/Camera`), 'Android · Camera');
+        addDirEntries(androidFb.listDirectoryJson(`${roots.storageRoot}/DCIM`), 'Android · DCIM');
+      }
+    } catch {
+      // ignore
+    }
+
+    return [...androidRecords, ...virtual];
+  }, [files, androidFb, androidRefreshTick]);
 
   const deletedPhotos = useMemo<PhotoRecord[]>(() => {
     return files

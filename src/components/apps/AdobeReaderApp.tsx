@@ -1380,14 +1380,29 @@ export const AdobeReaderApp: React.FC<AdobeReaderAppProps> = ({
     [loadPdfFromBytes]
   );
 
+  const loadPdfFromSource = useCallback(
+    async (fileName: string, src: string) => {
+      if (src.startsWith('data:')) {
+        await loadPdfFromBytes(fileName, dataUrlToUint8(src));
+        return;
+      }
+      const resp = await fetch(src);
+      if (!resp.ok) throw new Error(`Failed to read PDF (${resp.status})`);
+      const buf = await resp.arrayBuffer();
+      await loadPdfFromBytes(fileName, new Uint8Array(buf));
+    },
+    [loadPdfFromBytes]
+  );
+
   // Open initial Welcome PDF on launch
   useEffect(() => {
     let mounted = true;
     (async () => {
       if (openFileId) {
         const f = files.find((item) => item.id === openFileId);
-        if (f?.pdfDataUrl) {
-          await loadPdfFromBytes(f.name, dataUrlToUint8(f.pdfDataUrl));
+        const src = f?.pdfDataUrl || f?.mediaUrl;
+        if (f && src) {
+          await loadPdfFromSource(f.name, src);
           if (mounted) setLoading(false);
           return;
         }
@@ -1410,9 +1425,10 @@ export const AdobeReaderApp: React.FC<AdobeReaderAppProps> = ({
     if (lastOpenRef.current === reqKey) return;
     lastOpenRef.current = reqKey;
     const f = files.find((item) => item.id === openFileId);
-    if (!f || !f.pdfDataUrl) return;
-    loadPdfFromBytes(f.name, dataUrlToUint8(f.pdfDataUrl));
-  }, [openFileId, openFileSeq, files, loadPdfFromBytes]);
+    const src = f?.pdfDataUrl || f?.mediaUrl;
+    if (!f || !src) return;
+    void loadPdfFromSource(f.name, src);
+  }, [openFileId, openFileSeq, files, loadPdfFromSource]);
 
   useEffect(() => {
     if (activeDoc) setPageInput(String(activeDoc.currentPage));
@@ -1704,8 +1720,9 @@ export const AdobeReaderApp: React.FC<AdobeReaderAppProps> = ({
         filterLabel: 'PDF',
         fileFilter: (f) => f.kind === 'pdf' || /\.pdf$/i.test(f.name),
         onSelectFinderFile: (f) => {
-          if (f.pdfDataUrl) {
-            void loadPdfFromBytes(f.name, dataUrlToUint8(f.pdfDataUrl));
+          const src = f.pdfDataUrl || f.mediaUrl;
+          if (src) {
+            void loadPdfFromSource(f.name, src);
           } else {
             notify(`No PDF data stored for "${f.name}"`);
           }

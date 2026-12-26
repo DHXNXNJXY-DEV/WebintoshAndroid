@@ -14,6 +14,7 @@ import {
   Monitor,
   Music,
   Search,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { FileItem, FinderOpenRequest } from '../../types/os';
@@ -25,11 +26,17 @@ import {
   isVSCodeFile,
 } from '../../utils/fileAssociations';
 import { getFolderLabel, I18N, LangCode } from '../../utils/i18n';
+import {
+  AndroidFsEntry,
+  AndroidFsRoots,
+  getAndroidFileBridge,
+} from '../../utils/androidBridge';
 
 interface FinderOpenDialogProps {
   request: FinderOpenRequest | null;
   files: FileItem[];
   lang: LangCode;
+  onPrepareFile?: (file: FileItem) => FileItem;
   onClose: () => void;
 }
 
@@ -53,14 +60,38 @@ const ROOT_BUCKETS = new Set([
   'icloud',
 ]);
 
+function mapAndroidEntryToFileItem(entry: AndroidFsEntry, parentId: string): FileItem {
+  return {
+    id: `android:${entry.path}`,
+    name: entry.name,
+    parentId,
+    kind: entry.kind,
+    size: entry.isDir ? '--' : entry.size || '--',
+    sizeBytes: entry.isDir ? undefined : entry.sizeBytes,
+    modified: entry.modified || 'Today',
+    mimeType: entry.mimeType || undefined,
+    imageSrc: entry.kind === 'image' ? entry.contentUrl : undefined,
+    mediaUrl: !entry.isDir ? entry.contentUrl : undefined,
+    pdfDataUrl: entry.kind === 'pdf' ? entry.contentUrl : undefined,
+    androidPath: entry.path,
+  };
+}
+
 export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
   request,
   files,
   lang,
+  onPrepareFile,
   onClose,
 }) => {
   const t = I18N[lang];
   const computerInputRef = useRef<HTMLInputElement>(null);
+  const lastTouchTapRef = useRef<{ id: string; time: number } | null>(null);
+  const androidFb = useMemo(() => getAndroidFileBridge(), []);
+  const [androidHasAccess, setAndroidHasAccess] = useState<boolean>(() =>
+    androidFb ? androidFb.hasStorageAccess() : false
+  );
+  const [androidRefreshTick, setAndroidRefreshTick] = useState(0);
 
   const [history, setHistory] = useState<string[]>(['documents']);
   const [histIdx, setHistIdx] = useState(0);
@@ -71,14 +102,62 @@ export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
   const currentFolder = history[histIdx] || 'documents';
 
   useEffect(() => {
+    if (!androidFb) return;
+    const prev = window.__onAndroidStoragePermissionChanged;
+    window.__onAndroidStoragePermissionChanged = () => {
+      prev?.();
+      setAndroidHasAccess(androidFb.hasStorageAccess());
+      setAndroidRefreshTick((v) => v + 1);
+    };
+    return () => {
+      window.__onAndroidStoragePermissionChanged = prev;
+    };
+  }, [androidFb]);
+
+  const androidRoots = useMemo<AndroidFsRoots | null>(() => {
+    if (!androidFb) return null;
+    try {
+      const parsed = JSON.parse(androidFb.getRootsJson()) as AndroidFsRoots;
+      return parsed && parsed.storageRoot ? parsed : null;
+    } catch {
+      return null;
+    }
+  }, [androidFb, androidHasAccess, androidRefreshTick]);
+
+  const resolveAndroidDir = (folderId: string): string | null => {
+    if (!androidFb || !androidRoots) return null;
+    if (folderId.startsWith('android:')) return folderId.slice('android:'.length);
+    switch (folderId) {
+      case 'documents':
+      case 'icloud':
+        return androidRoots.documents;
+      case 'downloads':
+        return androidRoots.downloads;
+      case 'pictures':
+        return androidRoots.pictures;
+      case 'music':
+        return androidRoots.music;
+      default:
+        return null;
+    }
+  };
+
+  useEffect(() => {
     if (!request) return;
-    const startFolder = request.initialFolder || 'documents';
+    let startFolder = request.initialFolder || 'documents';
+    if (androidFb && startFolder === 'f-doc-folder-projects') {
+      startFolder = 'documents';
+    }
+    if (androidFb) {
+      setAndroidHasAccess(androidFb.hasStorageAccess());
+      setAndroidRefreshTick((v) => v + 1);
+    }
     setHistory([startFolder]);
     setHistIdx(0);
     setSelectedId(null);
     setSearchQuery('');
     setFilterScope(request.allowAllFilesDefault || !request.fileFilter ? 'all' : 'compatible');
-  }, [request]);
+  }, [request, androidFb]);
 
   const navigateTo = (folderId: string) => {
     setHistory((prev) => {
@@ -104,9 +183,89 @@ export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
 
     let rawItems: FileItem[] = [];
     if (q) {
-      rawItems = files.filter(
+      const virtualMatches = files.filter(
         (f) => f.parentId !== 'trash' && f.name.toLowerCase().includes(q)
       );
+      if (androidFb) {
+        const seen = new Set<string>();
+        const androidMatches: FileItem[] = [];
+        const addEntries = (json: string, parentBucket: string) => {
+          try {
+            const parsed = JSON.parse(json) as AndroidFsEntry[];
+            for (const entry of parsed) {
+              if (!entry.name.toLowerCase().includes(q)) continue;
+              const id = `android:${entry.path}`;
+              if (seen.has(id)) continue;
+              seen.add(id);
+              androidMatches.push(mapAndroidEntryToFileItem(entry, parentBucket));
+            }
+          } catch {
+            // ignore parse failure
+          }
+        };
+        addEntries(androidFb.listRecentsJson(), 'recents');
+        if (androidRoots) {
+          addEntries(androidFb.listDirectoryJson(androidRoots.documents), 'documents');
+          addEntries(androidFb.listDirectoryJson(androidRoots.downloads), 'downloads');
+          addEntries(androidFb.listDirectoryJson(androidRoots.pictures), 'pictures');
+          addEntries(androidFb.listDirectoryJson(androidRoots.music), 'music');
+        }
+        const curAndroidDir = resolveAndroidDir(currentFolder);
+        if (curAndroidDir) {
+          addEntries(androidFb.listDirectoryJson(curAndroidDir), currentFolder);
+        }
+        rawItems = [
+          ...androidMatches,
+          ...virtualMatches.filter((f) => !seen.has(f.id)),
+        ];
+      } else {
+        rawItems = virtualMatches;
+      }
+    } else if (androidFb) {
+      if (currentFolder === 'recents') {
+        try {
+          const parsed = JSON.parse(androidFb.listRecentsJson()) as AndroidFsEntry[];
+          rawItems = parsed.map((entry) => mapAndroidEntryToFileItem(entry, 'recents'));
+        } catch {
+          rawItems = [];
+        }
+      } else if (currentFolder === 'macintosh') {
+        const rootFolders: FileItem[] = ['desktop', 'documents', 'downloads', 'pictures', 'music'].map(
+          (fid) => ({
+            id: fid,
+            name: getFolderLabel(fid, lang),
+            parentId: 'macintosh',
+            kind: 'folder',
+            size: '--',
+            modified: 'Today',
+          })
+        );
+        if (androidRoots?.storageRoot) {
+          rootFolders.push({
+            id: `android:${androidRoots.storageRoot}`,
+            name: lang === 'ja' ? '内部ストレージ' : 'Internal Storage',
+            parentId: 'macintosh',
+            kind: 'folder',
+            size: '--',
+            modified: 'Today',
+            androidPath: androidRoots.storageRoot,
+          });
+        }
+        const extra = files.filter((f) => f.parentId === 'macintosh');
+        rawItems = [...rootFolders, ...extra];
+      } else {
+        const androidDir = resolveAndroidDir(currentFolder);
+        if (androidDir) {
+          try {
+            const parsed = JSON.parse(androidFb.listDirectoryJson(androidDir)) as AndroidFsEntry[];
+            rawItems = parsed.map((entry) => mapAndroidEntryToFileItem(entry, currentFolder));
+          } catch {
+            rawItems = [];
+          }
+        } else {
+          rawItems = files.filter((f) => f.parentId === currentFolder && f.parentId !== 'trash');
+        }
+      }
     } else if (currentFolder === 'recents') {
       rawItems = files.filter((f) => f.parentId !== 'trash' && f.kind !== 'folder');
     } else if (currentFolder === 'macintosh') {
@@ -141,7 +300,18 @@ export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
       if (ac !== bc) return ac ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-  }, [request, files, searchQuery, currentFolder, filterScope, lang]);
+  }, [
+    request,
+    files,
+    searchQuery,
+    currentFolder,
+    filterScope,
+    lang,
+    androidFb,
+    androidRoots,
+    androidHasAccess,
+    androidRefreshTick,
+  ]);
 
   const selectedItem = useMemo(
     () => folderEntries.find((f) => f.id === selectedId) || null,
@@ -163,9 +333,10 @@ export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
       return;
     }
     if (!isCompatibleFile(item)) return;
+    const prepared = onPrepareFile ? onPrepareFile(item) : item;
     const cb = request.onSelectFinderFile;
     onClose();
-    cb(item);
+    cb(prepared);
   };
 
   useEffect(() => {
@@ -198,10 +369,44 @@ export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
   if (!request) return null;
 
   const customFolder = files.find((f) => f.id === currentFolder);
-  const currentTitle = customFolder?.name || getFolderLabel(currentFolder, lang);
-  const parentOfCustom = customFolder?.parentId;
+  const currentAndroidPath = currentFolder.startsWith('android:')
+    ? currentFolder.slice('android:'.length)
+    : null;
+  const currentTitle = currentAndroidPath
+    ? androidRoots && currentAndroidPath === androidRoots.storageRoot
+      ? lang === 'ja'
+        ? '内部ストレージ'
+        : 'Internal Storage'
+      : currentAndroidPath.split('/').filter(Boolean).pop() || 'Storage'
+    : customFolder?.name || getFolderLabel(currentFolder, lang);
+
+  let parentTargetId: string | undefined = customFolder?.parentId;
+  let parentLabel = parentTargetId ? getFolderLabel(parentTargetId, lang) : '';
+  if (currentAndroidPath && androidRoots) {
+    if (currentAndroidPath === androidRoots.storageRoot) {
+      parentTargetId = 'macintosh';
+      parentLabel = getFolderLabel('macintosh', lang);
+    } else {
+      const idx = currentAndroidPath.lastIndexOf('/');
+      const upPath = idx > 0 ? currentAndroidPath.slice(0, idx) : androidRoots.storageRoot;
+      if (upPath.startsWith(androidRoots.storageRoot)) {
+        parentTargetId = `android:${upPath}`;
+        parentLabel =
+          upPath === androidRoots.storageRoot
+            ? lang === 'ja'
+              ? '内部ストレージ'
+              : 'Internal Storage'
+            : upPath.split('/').filter(Boolean).pop() || 'Storage';
+      }
+    }
+  }
 
   const getFileParentLabel = (file: FileItem): string => {
+    if (file.androidPath) {
+      const slash = file.androidPath.lastIndexOf('/');
+      const dir = slash > 0 ? file.androidPath.slice(0, slash) : file.androidPath;
+      return dir.split('/').filter(Boolean).pop() || dir;
+    }
     if (ROOT_BUCKETS.has(file.parentId)) return getFolderLabel(file.parentId, lang);
     return files.find((f) => f.id === file.parentId)?.name || getFolderLabel(file.parentId, lang);
   };
@@ -233,6 +438,13 @@ export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
     }
     return <FileIcon className="w-4 h-4 text-neutral-500 shrink-0" />;
   };
+
+  const isAndroidFolderView = Boolean(
+    androidFb &&
+      (currentFolder === 'recents' ||
+        currentFolder === 'macintosh' ||
+        resolveAndroidDir(currentFolder) !== null)
+  );
 
   return (
     <div
@@ -287,13 +499,13 @@ export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
               </button>
             </div>
 
-            {parentOfCustom && (
+            {parentTargetId && (
               <button
                 type="button"
-                onClick={() => navigateTo(parentOfCustom)}
-                className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 hover:bg-black/10 text-[11px] text-neutral-600 dark:text-neutral-300 shrink-0"
+                onClick={() => navigateTo(parentTargetId!)}
+                className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 hover:bg-black/10 text-[11px] text-neutral-600 dark:text-neutral-300 shrink-0 max-w-[110px] truncate"
               >
-                ↑ {getFolderLabel(parentOfCustom, lang)}
+                ↑ {parentLabel}
               </button>
             )}
 
@@ -379,10 +591,52 @@ export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
                 </button>
               );
             })}
+            {androidFb && androidRoots?.storageRoot && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  navigateTo(`android:${androidRoots.storageRoot}`);
+                }}
+                className={`w-full px-2 py-1.5 rounded-[6px] flex items-center gap-2 text-[12px] text-left transition-colors ${
+                  !searchQuery && currentFolder === `android:${androidRoots.storageRoot}`
+                    ? 'bg-[#007aff] text-white font-medium'
+                    : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-neutral-800 dark:text-neutral-200'
+                }`}
+              >
+                <Smartphone
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    !searchQuery && currentFolder === `android:${androidRoots.storageRoot}`
+                      ? 'text-white'
+                      : 'text-[#007aff]'
+                  }`}
+                />
+                <span className="truncate">
+                  {lang === 'ja' ? '内部ストレージ' : 'Internal Storage'}
+                </span>
+              </button>
+            )}
           </aside>
 
           {/* File List */}
           <div className="flex-1 min-w-0 flex flex-col bg-white/65 dark:bg-black/20">
+            {androidFb && !androidHasAccess && isAndroidFolderView && currentFolder !== 'macintosh' && (
+              <div className="mx-2 mt-2 px-3 py-2 rounded-lg border border-amber-500/35 bg-amber-500/10 flex items-center justify-between gap-2 text-[11.5px] shrink-0">
+                <span className="text-neutral-800 dark:text-neutral-200 truncate">
+                  {lang === 'ja'
+                    ? 'Androidファイルを表示するにはストレージ権限が必要です。'
+                    : 'Grant Android storage permission to browse device files.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => androidFb.requestStorageAccess()}
+                  className="shrink-0 px-2.5 py-1 rounded-[5px] bg-[#007aff] text-white font-medium hover:opacity-90"
+                >
+                  {lang === 'ja' ? 'アクセスを許可' : 'Grant Access'}
+                </button>
+              </div>
+            )}
+
             <div className="h-[24px] shrink-0 px-3 border-b border-black/10 dark:border-white/10 flex items-center text-[10.5px] font-medium text-neutral-500 dark:text-neutral-400">
               <span className="flex-1">{t.colName}</span>
               <span className="w-[78px] text-right">{t.colSize}</span>
@@ -419,6 +673,19 @@ export const FinderOpenDialog: React.FC<FinderOpenDialogProps> = ({
                         if (compatible) setSelectedId(item.id);
                       }}
                       onDoubleClick={() => confirmOpenItem(item)}
+                      onTouchEnd={() => {
+                        if (!compatible) return;
+                        const now = Date.now();
+                        if (
+                          lastTouchTapRef.current?.id === item.id &&
+                          now - lastTouchTapRef.current.time < 340
+                        ) {
+                          lastTouchTapRef.current = null;
+                          confirmOpenItem(item);
+                        } else {
+                          lastTouchTapRef.current = { id: item.id, time: now };
+                        }
+                      }}
                       className={`w-full px-2.5 py-1.5 rounded-[6px] flex items-center gap-2.5 text-left transition-colors ${
                         !compatible
                           ? 'opacity-40 cursor-not-allowed'

@@ -191,7 +191,13 @@ export const PhotoshopApp: React.FC<PhotoshopAppProps> = ({
       try {
         await api.ready;
         if (file.imageSrc) {
-          await api.open(file.imageSrc, { name: file.name });
+          if (file.imageSrc.startsWith('data:')) {
+            await api.open(file.imageSrc, { name: file.name });
+          } else {
+            const resp = await fetch(file.imageSrc);
+            const blob = await resp.blob();
+            await api.open(blob, { name: file.name });
+          }
         } else if (file.mediaUrl) {
           const resp = await fetch(file.mediaUrl);
           const blob = await resp.blob();

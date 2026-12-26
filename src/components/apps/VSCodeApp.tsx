@@ -26,6 +26,11 @@ import {
 } from 'lucide-react';
 import { FileItem, FinderOpenRequest, WindowUnsavedState } from '../../types/os';
 import { buildHtmlPreviewDocument } from '../../utils/livePreview';
+import {
+  AndroidFsEntry,
+  AndroidFsRoots,
+  getAndroidFileBridge,
+} from '../../utils/androidBridge';
 
 interface VSCodeAppProps {
   files: FileItem[];
@@ -38,6 +43,7 @@ interface VSCodeAppProps {
   onLiveDraftsChange?: (drafts: Record<string, string>) => void;
   onOpenInSafari?: (fileId: string) => void;
   onOpenFinderDialog?: (req: FinderOpenRequest) => void;
+  onPrepareFile?: (file: FileItem) => FileItem;
   onImportComputerFiles?: (files: File[]) => void;
   onUnsavedStateChange?: (state: WindowUnsavedState) => void;
 }
@@ -185,9 +191,39 @@ export const VSCodeApp: React.FC<VSCodeAppProps> = ({
   onLiveDraftsChange,
   onOpenInSafari,
   onOpenFinderDialog,
+  onPrepareFile,
   onImportComputerFiles,
   onUnsavedStateChange,
 }) => {
+  const androidFb = useMemo(() => getAndroidFileBridge(), []);
+  const [androidHasAccess, setAndroidHasAccess] = useState<boolean>(() =>
+    androidFb ? androidFb.hasStorageAccess() : false
+  );
+  const [androidRefreshTick, setAndroidRefreshTick] = useState(0);
+
+  useEffect(() => {
+    if (!androidFb) return;
+    const prev = window.__onAndroidStoragePermissionChanged;
+    window.__onAndroidStoragePermissionChanged = () => {
+      prev?.();
+      setAndroidHasAccess(androidFb.hasStorageAccess());
+      setAndroidRefreshTick((v) => v + 1);
+    };
+    return () => {
+      window.__onAndroidStoragePermissionChanged = prev;
+    };
+  }, [androidFb]);
+
+  const androidRoots = useMemo<AndroidFsRoots | null>(() => {
+    if (!androidFb) return null;
+    try {
+      const parsed = JSON.parse(androidFb.getRootsJson()) as AndroidFsRoots;
+      return parsed && parsed.storageRoot ? parsed : null;
+    } catch {
+      return null;
+    }
+  }, [androidFb, androidHasAccess, androidRefreshTick]);
+
   const [activity, setActivity] = useState<ActivityTab>('explorer');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
@@ -195,6 +231,9 @@ export const VSCodeApp: React.FC<VSCodeAppProps> = ({
     'f-doc-folder-projects': true,
     desktop: false,
     downloads: false,
+    'android-docs': true,
+    'android-dl': false,
+    'android-storage': false,
   });
 
   // Editor state
@@ -592,6 +631,87 @@ export const VSCodeApp: React.FC<VSCodeAppProps> = ({
     setCreateName('');
   };
 
+  const openAndroidTreeItem = (entry: AndroidFsEntry, parentId: string) => {
+    const fileItem: FileItem = {
+      id: `android:${entry.path}`,
+      name: entry.name,
+      parentId,
+      kind: entry.kind,
+      size: entry.isDir ? '--' : entry.size || '--',
+      sizeBytes: entry.isDir ? undefined : entry.sizeBytes,
+      modified: entry.modified || 'Today',
+      mimeType: entry.mimeType || undefined,
+      imageSrc: entry.kind === 'image' ? entry.contentUrl : undefined,
+      mediaUrl: !entry.isDir ? entry.contentUrl : undefined,
+      pdfDataUrl: entry.kind === 'pdf' ? entry.contentUrl : undefined,
+      androidPath: entry.path,
+    };
+    const prepared = onPrepareFile ? onPrepareFile(fileItem) : fileItem;
+    openFileInEditor(prepared.id);
+  };
+
+  const renderAndroidTree = (dirPath: string, depth = 1) => {
+    if (!androidFb) return null;
+    let entries: AndroidFsEntry[] = [];
+    try {
+      entries = JSON.parse(androidFb.listDirectoryJson(dirPath)) as AndroidFsEntry[];
+    } catch {
+      entries = [];
+    }
+    return entries.map((entry) => {
+      const nodeId = `android:${entry.path}`;
+      const isOpen = Boolean(expanded[nodeId]);
+      const isActive = nodeId === activeFileId;
+      return (
+        <div key={nodeId}>
+          <div
+            onClick={() => {
+              if (entry.isDir) setExpanded((p) => ({ ...p, [nodeId]: !p[nodeId] }));
+              else openAndroidTreeItem(entry, dirPath);
+            }}
+            className={`group flex items-center justify-between pr-2 py-[3px] text-[12.5px] cursor-default ${
+              isActive ? 'bg-[#094771] text-white' : 'hover:bg-white/10'
+            }`}
+            style={{ paddingLeft: `${10 + depth * 12}px` }}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              {entry.isDir ? (
+                isOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                )
+              ) : (
+                <FileCode className="w-3.5 h-3.5 shrink-0 text-sky-400" />
+              )}
+              <span className="truncate">{entry.name}</span>
+              {!entry.isDir && isDirty(nodeId) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+              )}
+            </div>
+            {!entry.isDir && (
+              <button
+                type="button"
+                title="Delete file"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  androidFb.moveToTrash(entry.path);
+                  setAndroidRefreshTick((v) => v + 1);
+                  setOpenTabs((prev) => prev.filter((id) => id !== nodeId));
+                  if (activeFileId === nodeId) setActiveFileId(null);
+                }}
+                className="opacity-0 group-hover:opacity-100 hover:text-rose-400"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+          {entry.isDir && isOpen && renderAndroidTree(entry.path, depth + 1)}
+        </div>
+      );
+    });
+  };
+
   const renderTree = (parentId: string, depth = 0) => {
     const children = files.filter((f) => f.parentId === parentId && f.parentId !== 'trash');
     return children.map((item) => {
@@ -772,6 +892,43 @@ export const VSCodeApp: React.FC<VSCodeAppProps> = ({
                 )}
 
                 <div className="flex-1 overflow-y-auto mac-scrollbar py-1">
+                  {androidFb && !androidHasAccess && (
+                    <div className="mx-2 mb-2 p-2 rounded bg-amber-500/15 border border-amber-500/35 text-[11px] space-y-1.5">
+                      <div className="opacity-90">Grant Android storage permission to browse device files.</div>
+                      <button
+                        type="button"
+                        onClick={() => androidFb.requestStorageAccess()}
+                        className="px-2 py-0.5 rounded bg-[#007acc] text-white font-medium"
+                      >
+                        Grant Access
+                      </button>
+                    </div>
+                  )}
+                  {androidFb && androidRoots && (
+                    <>
+                      {[
+                        { key: 'android-docs', label: 'Android Documents', path: androidRoots.documents },
+                        { key: 'android-dl', label: 'Android Downloads', path: androidRoots.downloads },
+                        { key: 'android-storage', label: 'Internal Storage', path: androidRoots.storageRoot },
+                      ].map((ar) => (
+                        <div key={ar.key}>
+                          <button
+                            type="button"
+                            onClick={() => setExpanded((p) => ({ ...p, [ar.key]: !p[ar.key] }))}
+                            className="w-full flex items-center gap-1 px-2 py-1 text-[11px] font-bold uppercase tracking-wide opacity-85 hover:bg-white/10"
+                          >
+                            {expanded[ar.key] ? (
+                              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span className="truncate">{ar.label}</span>
+                          </button>
+                          {expanded[ar.key] && renderAndroidTree(ar.path, 1)}
+                        </div>
+                      ))}
+                    </>
+                  )}
                   {(['documents', 'desktop', 'downloads'] as const).map((root) => (
                     <div key={root}>
                       <button
@@ -1330,22 +1487,63 @@ export const VSCodeApp: React.FC<VSCodeAppProps> = ({
             />
             <div className="max-h-60 overflow-y-auto mac-scrollbar py-1">
               {paletteMode === 'files'
-                ? files
-                    .filter((f) => f.kind !== 'folder' && f.kind !== 'image' && f.parentId !== 'trash' && f.name.toLowerCase().includes(paletteQ.toLowerCase()))
-                    .map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => {
-                          openFileInEditor(f.id);
-                          setPaletteMode('none');
-                        }}
-                        className="w-full text-left px-3 py-1.5 text-[12.5px] hover:bg-[#094771] flex items-center justify-between"
-                      >
-                        <span>{f.name}</span>
-                        <span className="text-[11px] opacity-60">{f.parentId}</span>
-                      </button>
-                    ))
+                ? (() => {
+                    const pq = paletteQ.toLowerCase();
+                    const seen = new Set<string>();
+                    const virtualHits = files.filter((f) => {
+                      if (f.kind === 'folder' || f.kind === 'image' || f.parentId === 'trash') return false;
+                      if (!f.name.toLowerCase().includes(pq)) return false;
+                      seen.add(f.id);
+                      return true;
+                    });
+                    const androidHits: AndroidFsEntry[] = [];
+                    if (androidFb) {
+                      try {
+                        const recents = JSON.parse(androidFb.listRecentsJson()) as AndroidFsEntry[];
+                        for (const entry of recents) {
+                          if (entry.isDir || entry.kind === 'image') continue;
+                          if (!entry.name.toLowerCase().includes(pq)) continue;
+                          if (seen.has(`android:${entry.path}`)) continue;
+                          seen.add(`android:${entry.path}`);
+                          androidHits.push(entry);
+                        }
+                      } catch {
+                        // ignore
+                      }
+                    }
+                    return (
+                      <>
+                        {androidHits.map((entry) => (
+                          <button
+                            key={`android:${entry.path}`}
+                            type="button"
+                            onClick={() => {
+                              openAndroidTreeItem(entry, 'recents');
+                              setPaletteMode('none');
+                            }}
+                            className="w-full text-left px-3 py-1.5 text-[12.5px] hover:bg-[#094771] flex items-center justify-between"
+                          >
+                            <span className="truncate">{entry.name}</span>
+                            <span className="text-[11px] opacity-60 shrink-0 ml-2">Android</span>
+                          </button>
+                        ))}
+                        {virtualHits.map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => {
+                              openFileInEditor(f.id);
+                              setPaletteMode('none');
+                            }}
+                            className="w-full text-left px-3 py-1.5 text-[12.5px] hover:bg-[#094771] flex items-center justify-between"
+                          >
+                            <span>{f.name}</span>
+                            <span className="text-[11px] opacity-60">{f.parentId}</span>
+                          </button>
+                        ))}
+                      </>
+                    );
+                  })()
                 : [
                     { label: 'File: Open File… (Finder / Computer)', action: requestOpenVSCodeFile },
                     { label: 'Run Active File', action: () => runJS(activeFile) },
