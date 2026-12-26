@@ -79,28 +79,53 @@ export const ForceQuitDialog: React.FC<ForceQuitDialogProps> = ({
   const ja = lang === 'ja';
   const selectedWin = liveWindows.find((w) => w.id === selectedId) || null;
 
-  const startDrag = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const startX = e.clientX;
-    const startY = e.clientY;
+  const beginDrag = (startX: number, startY: number, touchId?: number) => {
     const initX = pos.x;
     const initY = pos.y;
-
-    const onMove = (ev: MouseEvent) => {
+    const apply = (cx: number, cy: number) => {
       const s = getViewportScale();
       setPos({
-        x: Math.max(-DIALOG_W + 100, Math.min(STAGE_WIDTH - 100, initX + (ev.clientX - startX) / s)),
-        y: Math.max(23, Math.min(STAGE_HEIGHT - 80, initY + (ev.clientY - startY) / s)),
+        x: Math.max(-DIALOG_W + 100, Math.min(STAGE_WIDTH - 100, initX + (cx - startX) / s)),
+        y: Math.max(23, Math.min(STAGE_HEIGHT - 80, initY + (cy - startY) / s)),
       });
     };
+    if (touchId !== undefined) {
+      const onTouchMove = (ev: TouchEvent) => {
+        const t = Array.from(ev.touches).find((item) => item.identifier === touchId);
+        if (!t) return;
+        ev.preventDefault();
+        apply(t.clientX, t.clientY);
+      };
+      const onTouchEnd = () => {
+        window.removeEventListener('touchmove', onTouchMove);
+        window.removeEventListener('touchend', onTouchEnd);
+        window.removeEventListener('touchcancel', onTouchEnd);
+      };
+      window.addEventListener('touchmove', onTouchMove, { passive: false });
+      window.addEventListener('touchend', onTouchEnd);
+      window.addEventListener('touchcancel', onTouchEnd);
+      return;
+    }
+    const onMove = (ev: MouseEvent) => apply(ev.clientX, ev.clientY);
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+  };
+
+  const startDrag = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    beginDrag(e.clientX, e.clientY);
+  };
+
+  const startDragTouch = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1 || (e.target as HTMLElement).closest('button')) return;
+    e.stopPropagation();
+    beginDrag(e.touches[0].clientX, e.touches[0].clientY, e.touches[0].identifier);
   };
 
   return (
@@ -116,7 +141,8 @@ export const ForceQuitDialog: React.FC<ForceQuitDialogProps> = ({
       {/* Titlebar */}
       <div
         onMouseDown={startDrag}
-        className="mac-titlebar-active relative h-[28px] flex items-center px-3 cursor-default"
+        onTouchStart={startDragTouch}
+        className="mac-titlebar-active relative h-[28px] flex items-center px-3 cursor-default touch-none"
       >
         <button
           type="button"

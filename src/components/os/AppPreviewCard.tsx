@@ -198,6 +198,32 @@ export const AppPreviewThumbnail: React.FC<AppPreviewThumbnailProps> = ({
           </div>
         );
 
+      case 'kubeezcut':
+        return (
+          <div className="flex flex-col h-full bg-[#09090b]">
+            <div className="flex-1 flex min-h-0 p-1 gap-1">
+              <div className="w-[24%] bg-[#141418] rounded-[2px] p-1 space-y-1">
+                <div className="h-[4px] w-3/4 bg-indigo-400/70 rounded-[1px]" />
+                <div className="h-[8px] bg-white/10 rounded-[1px]" />
+                <div className="h-[8px] bg-white/10 rounded-[1px]" />
+              </div>
+              <div className="flex-1 bg-black rounded-[2px] flex items-center justify-center border border-white/10">
+                <div className="w-[62%] h-[68%] bg-gradient-to-br from-indigo-500/40 to-fuchsia-500/25 rounded-[1px]" />
+              </div>
+            </div>
+            <div className="h-[30%] bg-[#111115] border-t border-white/10 p-1 space-y-1">
+              <div className="flex gap-1 h-[6px]">
+                <div className="w-[38%] bg-indigo-500/80 rounded-[1px]" />
+                <div className="w-[46%] bg-sky-500/70 rounded-[1px]" />
+              </div>
+              <div className="flex gap-1 h-[5px]">
+                <div className="w-[58%] bg-emerald-500/65 rounded-[1px]" />
+                <div className="w-[26%] bg-amber-500/65 rounded-[1px]" />
+              </div>
+            </div>
+          </div>
+        );
+
       case 'photoshop':
         return (
           <div className="flex flex-col h-full bg-[#2b2d31]">

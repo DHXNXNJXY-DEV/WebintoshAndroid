@@ -39,6 +39,7 @@ export function getAppName(appId: AppId, lang: LangCode): string {
       facetime: 'FaceTime',
       photos: 'Photos',
       audacity: 'Audacity',
+      kubeezcut: 'KubeezCut',
       settings: 'System Preferences',
     };
     return en[appId];
@@ -62,6 +63,7 @@ export function getAppName(appId: AppId, lang: LangCode): string {
     facetime: 'FaceTime',
     photos: '写真',
     audacity: 'Audacity',
+    kubeezcut: 'KubeezCut',
     settings: 'システム環境設定',
   };
   return ja[appId];
@@ -168,6 +170,10 @@ export const I18N = {
     alreadyInDockToast: (name: string) => `${name} is already in the Dock`,
     addedToDockToast: (name: string) => `Added ${name} to the Dock`,
     removedFromDockToast: (name: string) => `Removed ${name} from the Dock`,
+    dockFullToast: (max: number) => `Dock is limited to ${max} apps. Remove an app first.`,
+    dockStyleLabel: 'Dock style',
+    dockStyleDocked: 'Docked',
+    dockStyleFloating: 'Floating (Sequoia)',
     resetDock: 'Reset Dock to Defaults',
     dockResetToast: 'Dock items reset to default',
     // Unsaved Close Confirmation
@@ -439,6 +445,10 @@ export const I18N = {
     alreadyInDockToast: (name: string) => `${name}は既にDockにあります`,
     addedToDockToast: (name: string) => `${name}をDockに追加しました`,
     removedFromDockToast: (name: string) => `${name}をDockから削除しました`,
+    dockFullToast: (max: number) => `Dockの上限は${max}個までです。先にアプリを削除してください。`,
+    dockStyleLabel: 'Dockのスタイル',
+    dockStyleDocked: '固定（ドック）',
+    dockStyleFloating: 'フローティング（Sequoia）',
     resetDock: 'Dockの項目をデフォルトに戻す',
     dockResetToast: 'Dockの項目を初期状態に戻しました',
     // Unsaved Close Confirmation

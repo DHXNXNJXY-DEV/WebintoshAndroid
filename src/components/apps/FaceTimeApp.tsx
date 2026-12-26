@@ -137,8 +137,16 @@ const PEER_OPTIONS = {
   },
 };
 
+function isOfflineAndroidApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    (window as unknown as { AndroidSafariBridge?: unknown }).AndroidSafariBridge ||
+      window.location.hostname === 'appassets.androidplatform.net'
+  );
+}
+
 async function postFtSignal(toPeerId: string, fromPeerId: string, signal: SignalMessage): Promise<boolean> {
-  if (!toPeerId || !fromPeerId) return false;
+  if (!toPeerId || !fromPeerId || isOfflineAndroidApp()) return false;
   try {
     const res = await fetch('/api/facetime/signal', {
       method: 'POST',
@@ -496,72 +504,124 @@ const VideoTile: React.FC<{
   onClick,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoStreamRef = useRef<MediaStream | null>(null);
+  const videoTrackKeyRef = useRef<string>('');
   const [hasLiveVideoTrack, setHasLiveVideoTrack] = useState(false);
 
-  // Track video track availability reactively so remote tiles light up immediately
+  // Track video track availability reactively and build a dedicated video-only stream
+  // so audio track churn never interrupts video decoding and late video tracks play immediately.
   useEffect(() => {
+    const el = videoRef.current;
     if (!stream) {
       setHasLiveVideoTrack(false);
+      videoStreamRef.current = null;
+      videoTrackKeyRef.current = '';
+      if (el) el.srcObject = null;
       return;
     }
 
-    const updateTrackState = () => {
-      setHasLiveVideoTrack(stream.getVideoTracks().some((t) => t.readyState === 'live'));
+    const tryPlay = () => {
+      const vEl = videoRef.current;
+      if (!vEl || !vEl.srcObject) return;
+      vEl.muted = true;
+      vEl.defaultMuted = true;
+      vEl.playsInline = true;
+      vEl.setAttribute('playsinline', '');
+      vEl.setAttribute('webkit-playsinline', '');
+      const p = vEl.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => undefined);
+      }
+    };
+
+    const syncVideoStream = () => {
+      const liveVideoTracks = stream.getVideoTracks().filter((t) => t.readyState === 'live');
+      const hasLive = liveVideoTracks.length > 0;
+      setHasLiveVideoTrack(hasLive);
+
+      const vEl = videoRef.current;
+      if (!vEl) return;
+
+      if (!hasLive) {
+        vEl.srcObject = null;
+        videoStreamRef.current = null;
+        videoTrackKeyRef.current = '';
+        return;
+      }
+
+      const nextKey = liveVideoTracks
+        .map((t) => t.id)
+        .sort()
+        .join(',');
+
+      if (videoTrackKeyRef.current !== nextKey || vEl.srcObject !== videoStreamRef.current) {
+        videoTrackKeyRef.current = nextKey;
+        const dedicated = new MediaStream(liveVideoTracks);
+        videoStreamRef.current = dedicated;
+        vEl.srcObject = dedicated;
+      }
+      tryPlay();
     };
 
     const attachedTracks = new Set<MediaStreamTrack>();
+    const onTrackUnmute = () => {
+      syncVideoStream();
+      tryPlay();
+    };
     const bindTrackListeners = () => {
       stream.getVideoTracks().forEach((t) => {
         if (!attachedTracks.has(t)) {
           attachedTracks.add(t);
-          t.addEventListener('mute', updateTrackState);
-          t.addEventListener('unmute', updateTrackState);
-          t.addEventListener('ended', updateTrackState);
+          t.addEventListener('mute', syncVideoStream);
+          t.addEventListener('unmute', onTrackUnmute);
+          t.addEventListener('ended', syncVideoStream);
         }
       });
     };
 
     const onStreamChange = () => {
       bindTrackListeners();
-      updateTrackState();
+      syncVideoStream();
     };
 
     bindTrackListeners();
-    updateTrackState();
+    syncVideoStream();
     stream.addEventListener('addtrack', onStreamChange);
     stream.addEventListener('removetrack', onStreamChange);
+    if (el) {
+      el.addEventListener('loadedmetadata', tryPlay);
+      el.addEventListener('canplay', tryPlay);
+    }
 
     return () => {
       stream.removeEventListener('addtrack', onStreamChange);
       stream.removeEventListener('removetrack', onStreamChange);
+      if (el) {
+        el.removeEventListener('loadedmetadata', tryPlay);
+        el.removeEventListener('canplay', tryPlay);
+      }
       attachedTracks.forEach((t) => {
-        t.removeEventListener('mute', updateTrackState);
-        t.removeEventListener('unmute', updateTrackState);
-        t.removeEventListener('ended', updateTrackState);
+        t.removeEventListener('mute', syncVideoStream);
+        t.removeEventListener('unmute', onTrackUnmute);
+        t.removeEventListener('ended', syncVideoStream);
       });
     };
   }, [stream, streamRev]);
 
-  // Always keep <video> muted — remote audio plays exclusively through persistent RemoteAudioSink
+  const showVideo = Boolean(stream && hasLiveVideoTrack && !videoOff);
+
+  // Re-trigger play whenever visibility toggles back on (e.g. remote camera un-muted or switched)
   useEffect(() => {
     const el = videoRef.current;
-    if (!el) return;
-    if (!stream || stream.getVideoTracks().length === 0) {
-      el.srcObject = null;
-      return;
-    }
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
-    }
+    if (!el || !showVideo || !el.srcObject) return;
     el.muted = true;
+    el.defaultMuted = true;
     el.playsInline = true;
     const p = el.play();
     if (p && typeof p.catch === 'function') {
       p.catch(() => undefined);
     }
-  }, [stream, streamRev, videoOff, hasLiveVideoTrack]);
-
-  const showVideo = Boolean(stream && hasLiveVideoTrack && !videoOff);
+  }, [showVideo, stream, streamRev]);
 
   return (
     <div
@@ -1001,11 +1061,10 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
             senders.find((s) => s.track?.kind === track.kind) || matchingTransceiver?.sender;
           if (existingSender) {
             if (matchingTransceiver && (matchingTransceiver.direction === 'recvonly' || matchingTransceiver.direction === 'inactive')) {
-              try {
-                matchingTransceiver.direction = 'sendrecv';
-              } catch {
-                // ignore
-              }
+              needsRenegotiate = true;
+            }
+            if (!existingSender.track) {
+              // Replacing null track on an already-negotiated transceiver may not signal a new m-line on all WebViews
               needsRenegotiate = true;
             }
             replaceTasks.push(
@@ -1673,8 +1732,11 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
   }, []);
 
   const mergeRemoteTracks = useCallback(
-    (remoteId: string, incomingTracks: MediaStreamTrack[], metaName?: string) => {
+    (remoteId: string, incomingTracks: MediaStreamTrack[], metaName?: string, callMeta?: Partial<PeerMeta>) => {
       const existingStream = remoteStreamsRef.current.get(remoteId);
+      const prevVideoIds = new Set(
+        existingStream ? existingStream.getVideoTracks().map((t) => t.id) : []
+      );
       const incomingKinds = new Set(
         incomingTracks.filter((t) => t.readyState !== 'ended').map((t) => t.kind)
       );
@@ -1692,18 +1754,35 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
       const merged = new MediaStream(Array.from(trackMap.values()));
       remoteStreamsRef.current.set(remoteId, merged);
 
+      const liveVideoTracks = merged.getVideoTracks().filter((t) => t.readyState === 'live');
+      const liveAudioTracks = merged.getAudioTracks().filter((t) => t.readyState === 'live');
+      const gotNewVideoTrack = liveVideoTracks.some((t) => !prevVideoIds.has(t.id));
+      const hasAnyLiveTrack = liveVideoTracks.length > 0 || liveAudioTracks.length > 0;
+
       setStatusText('');
       setErrorText(null);
       const peerMeta = peerMetasRef.current.get(remoteId);
       setRemotes((prev) => {
         const idx = prev.findIndex((r) => r.peerId === remoteId);
         if (idx >= 0) {
+          const cur = prev[idx];
+          // Clear stale videoOff/receiveOnly flags whenever a brand-new live video track arrives
+          // (e.g. sender initialized camera after joining or renegotiated) unless explicitly turned off.
+          const resolvedVideoOff =
+            callMeta?.videoOff === false
+              ? false
+              : gotNewVideoTrack && liveVideoTracks.length > 0 && callMeta?.videoOff !== true && cur.receiveOnly
+              ? false
+              : cur.videoOff;
+          const resolvedReceiveOnly = hasAnyLiveTrack ? false : cur.receiveOnly;
           const next = [...prev];
           next[idx] = {
-            ...next[idx],
+            ...cur,
             stream: merged,
-            streamRev: (next[idx].streamRev ?? 0) + 1,
-            name: metaName || peerMeta?.name || next[idx].name,
+            streamRev: (cur.streamRev ?? 0) + 1,
+            name: metaName || peerMeta?.name || cur.name,
+            videoOff: resolvedVideoOff,
+            receiveOnly: resolvedReceiveOnly,
             connectionState: 'connected',
           };
           return next;
@@ -1715,11 +1794,11 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
             name: metaName || peerMeta?.name || 'Participant',
             stream: merged,
             streamRev: 1,
-            videoOff: peerMeta?.videoOff ?? false,
-            muted: peerMeta?.muted ?? false,
-            screenSharing: peerMeta?.screenSharing ?? false,
+            videoOff: callMeta?.videoOff ?? peerMeta?.videoOff ?? liveVideoTracks.length === 0,
+            muted: callMeta?.muted ?? peerMeta?.muted ?? liveAudioTracks.length === 0,
+            screenSharing: callMeta?.screenSharing ?? peerMeta?.screenSharing ?? false,
             speaking: false,
-            receiveOnly: peerMeta?.receiveOnly ?? false,
+            receiveOnly: hasAnyLiveTrack ? false : (callMeta?.receiveOnly ?? peerMeta?.receiveOnly ?? false),
             connectionState: 'connected',
           },
         ];
@@ -1745,15 +1824,20 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
     const existingLiveStream = remoteStreamsRef.current.get(remoteId);
     const existingHasVideo = Boolean(existingLiveStream?.getVideoTracks().some((t) => t.readyState === 'live'));
     const existingHasAudio = Boolean(existingLiveStream?.getAudioTracks().some((t) => t.readyState === 'live'));
+    const existingSentVideo = Boolean(
+      existing.peerConnection?.getSenders().some((s) => s.track?.kind === 'video' && s.track.readyState === 'live')
+    );
     const incomingAddsVideo = !existingHasVideo && incomingMeta?.videoOff === false;
     const incomingAddsAudio = !existingHasAudio && incomingMeta?.muted === false;
     const existingAlive = existingState !== 'failed' && existingState !== 'closed';
     const localId = callPeerRef.current?.id || '';
+    // Never drop an incoming call that brings missing tracks or when our existing connection isn't sending video yet
+    if (incomingAddsVideo || incomingAddsAudio) return false;
+    if (!existingSentVideo && localStreamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')) {
+      return false;
+    }
     return (
-      (existingConnected &&
-        existingHasAudio &&
-        (!incomingAddsVideo || existingHasVideo) &&
-        !incomingAddsAudio) ||
+      (existingConnected && existingHasAudio && existingHasVideo) ||
       (existingNegotiating && existingAlive && localId > remoteId)
     );
   }, []);
@@ -1862,7 +1946,7 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
         if (mediaConnsRef.current.get(remoteId) !== call) return;
         const tracks = remoteStream.getTracks();
         if (tracks.length > 0) {
-          mergeRemoteTracks(remoteId, tracks, meta?.name);
+          mergeRemoteTracks(remoteId, tracks, meta?.name, meta);
         }
       };
 
@@ -1876,7 +1960,7 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
           .map((r) => r.track)
           .filter((t): t is MediaStreamTrack => Boolean(t && t.readyState !== 'ended'));
         if (rxTracks.length > 0) {
-          mergeRemoteTracks(remoteId, rxTracks, meta?.name);
+          mergeRemoteTracks(remoteId, rxTracks, meta?.name, meta);
         }
       };
 
@@ -1885,7 +1969,7 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
         if (sessionTokenRef.current !== token) return;
         if (mediaConnsRef.current.get(remoteId) !== call) return;
         const streamTracks = ev.streams && ev.streams[0] ? ev.streams[0].getTracks() : [];
-        mergeRemoteTracks(remoteId, [ev.track, ...streamTracks], meta?.name);
+        mergeRemoteTracks(remoteId, [ev.track, ...streamTracks], meta?.name, meta);
 
         // If this node is acting as a relay parent in Event Mode, cache broadcast stream for downstream viewers
         if (!isHostRef.current && eventModeRef.current && myRoleRef.current === 'viewer') {
@@ -1921,7 +2005,7 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
         if (!boundTrackUnmute.has(ev.track)) {
           const handleUnmute = () => {
             if (sessionTokenRef.current !== token || mediaConnsRef.current.get(remoteId) !== call) return;
-            mergeRemoteTracks(remoteId, [ev.track], meta?.name);
+            mergeRemoteTracks(remoteId, [ev.track], meta?.name, meta);
           };
           boundTrackUnmute.set(ev.track, handleUnmute);
           ev.track.addEventListener('unmute', handleUnmute);
@@ -1940,6 +2024,15 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
           }
           upsertRemote(remoteId, { connectionState: 'connected' });
           syncReceivers();
+
+          // If we already have a live local video track but this peer connection lacks an outbound video sender
+          // (e.g. camera initialized after call answer), push our full stream immediately.
+          const local = localStreamRef.current;
+          const localHasLiveVideo = Boolean(local?.getVideoTracks().some((t) => t.readyState === 'live'));
+          const sentLiveVideo = pc.getSenders().some((s) => s.track?.kind === 'video' && s.track.readyState === 'live');
+          if (local && localHasLiveVideo && !sentLiveVideo && myRoleRef.current !== 'viewer' && callPeerRef.current) {
+            callRemotePeerRef.current?.(callPeerRef.current, remoteId, true);
+          }
         } else if (st === 'disconnected') {
           upsertRemote(remoteId, { connectionState: 'reconnecting' });
           scheduleRemoveIfStillDead(remoteId, token);
@@ -2255,6 +2348,26 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
             role: msg.meta.role,
             handRaised: msg.meta.handRaised,
           });
+          // If the remote peer says their camera is ON but we still have no live video track from them,
+          // politely request a fresh offer (throttled) so one-way video recovers automatically.
+          if (msg.meta.videoOff === false && !msg.meta.receiveOnly) {
+            const existingStream = remoteStreamsRef.current.get(msg.peerId);
+            const hasLiveRemoteVideo = Boolean(
+              existingStream?.getVideoTracks().some((t) => t.readyState === 'live')
+            );
+            const now = Date.now();
+            const lastReq = lastOfferReqAtRef.current.get(`rx-${msg.peerId}`) ?? 0;
+            if (!hasLiveRemoteVideo && now - lastReq > 2200) {
+              lastOfferReqAtRef.current.set(`rx-${msg.peerId}`, now);
+              window.setTimeout(() => {
+                if (sessionTokenRef.current !== token || peer.destroyed) return;
+                const s = remoteStreamsRef.current.get(msg.peerId);
+                if (!s?.getVideoTracks().some((t) => t.readyState === 'live')) {
+                  sendSignalToPeer(msg.peerId, { type: 'request-offer', peerId: peer.id });
+                }
+              }, 1400);
+            }
+          }
           if (actAsHost) scheduleStatsBroadcast();
           break;
         }
@@ -2502,7 +2615,7 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
       }
       callSseRef.current = null;
     }
-    if (!peer.id || typeof EventSource === 'undefined') return;
+    if (!peer.id || typeof EventSource === 'undefined' || isOfflineAndroidApp()) return;
     try {
       const es = new EventSource(`/api/facetime/events?peerId=${encodeURIComponent(peer.id)}`);
       callSseRef.current = es;
@@ -2640,7 +2753,7 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
     personalPeerRef.current = peer;
 
     let personalEs: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
+    if (typeof EventSource !== 'undefined' && !isOfflineAndroidApp()) {
       try {
         personalEs = new EventSource(`/api/facetime/events?peerId=${encodeURIComponent(myDirectId)}`);
         personalEs.onmessage = (ev) => {
@@ -3509,7 +3622,12 @@ export const FaceTimeApp: React.FC<FaceTimeAppProps> = ({
     }
     setIsVideoOff(nextOff);
     isVideoOffRef.current = nextOff;
-    syncLocalMetaToPeers();
+    if (!nextOff && !isScreenSharingRef.current) {
+      // Ensure peers that previously negotiated without a video sender receive our video track immediately
+      syncNewLocalStreamToPeers(cam);
+    } else {
+      syncLocalMetaToPeers();
+    }
   }, [acquireCamera, syncLocalMetaToPeers, syncNewLocalStreamToPeers]);
 
   const replaceOutboundVideoTrack = useCallback(

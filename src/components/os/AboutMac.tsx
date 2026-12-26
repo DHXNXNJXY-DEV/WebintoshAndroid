@@ -45,28 +45,54 @@ export const AboutMac: React.FC<AboutMacProps> = ({ open, lang, onClose, onOpenM
       ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory || 8
       : 8;
 
-  const startDrag = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return;
-    e.preventDefault();
-    e.stopPropagation();
+  const beginDrag = (startX: number, startY: number, touchId?: number) => {
     setFocused(true);
-    const startX = e.clientX;
-    const startY = e.clientY;
     const initX = pos?.x ?? Math.max(20, Math.round((STAGE_WIDTH - 540) / 2));
     const initY = pos?.y ?? Math.max(52, Math.round((STAGE_HEIGHT - 310) / 2));
-
-    const onMove = (ev: MouseEvent) => {
+    const apply = (cx: number, cy: number) => {
       const s = getViewportScale();
-      const nx = Math.max(-420, Math.min(STAGE_WIDTH - 120, initX + (ev.clientX - startX) / s));
-      const ny = Math.max(23, Math.min(STAGE_HEIGHT - 60, initY + (ev.clientY - startY) / s));
-      setPos({ x: nx, y: ny });
+      setPos({
+        x: Math.max(-420, Math.min(STAGE_WIDTH - 120, initX + (cx - startX) / s)),
+        y: Math.max(23, Math.min(STAGE_HEIGHT - 60, initY + (cy - startY) / s)),
+      });
     };
+    if (touchId !== undefined) {
+      const onTouchMove = (ev: TouchEvent) => {
+        const t = Array.from(ev.touches).find((item) => item.identifier === touchId);
+        if (!t) return;
+        ev.preventDefault();
+        apply(t.clientX, t.clientY);
+      };
+      const onTouchEnd = () => {
+        window.removeEventListener('touchmove', onTouchMove);
+        window.removeEventListener('touchend', onTouchEnd);
+        window.removeEventListener('touchcancel', onTouchEnd);
+      };
+      window.addEventListener('touchmove', onTouchMove, { passive: false });
+      window.addEventListener('touchend', onTouchEnd);
+      window.addEventListener('touchcancel', onTouchEnd);
+      return;
+    }
+    const onMove = (ev: MouseEvent) => apply(ev.clientX, ev.clientY);
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+  };
+
+  const startDrag = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    beginDrag(e.clientX, e.clientY);
+  };
+
+  const startDragTouch = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1 || (e.target as HTMLElement).closest('button')) return;
+    e.stopPropagation();
+    beginDrag(e.touches[0].clientX, e.touches[0].clientY, e.touches[0].identifier);
   };
 
   return (
@@ -93,7 +119,8 @@ export const AboutMac: React.FC<AboutMacProps> = ({ open, lang, onClose, onOpenM
     >
       <div
         onMouseDown={startDrag}
-        className={`h-[34px] flex items-center justify-between px-3 cursor-default ${
+        onTouchStart={startDragTouch}
+        className={`h-[34px] flex items-center justify-between px-3 cursor-default touch-none ${
           focused ? 'mac-titlebar-active' : 'mac-titlebar-inactive'
         }`}
       >

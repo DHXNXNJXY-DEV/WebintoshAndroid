@@ -241,6 +241,14 @@ export const APPS: AppDefinition[] = [
     category: 'Utilities',
   },
   {
+    id: 'kubeezcut',
+    name: 'KubeezCut',
+    defaultSize: { width: 1180, height: 700 },
+    minSize: { width: 640, height: 460 },
+    showInDock: true,
+    category: 'Utilities',
+  },
+  {
     id: 'settings',
     name: 'System Preferences',
     defaultSize: { width: 720, height: 556 },
@@ -273,7 +281,12 @@ export const DEFAULT_USERS: UserAccount[] = [
   },
 ];
 
-export const DEFAULT_DOCK_APPS: AppId[] = APPS.filter((a) => a.showInDock).map((a) => a.id);
+/** Hard rule: Dock cannot hold more than the current 20 apps. */
+export const MAX_DOCK_APPS = 20;
+
+export const DEFAULT_DOCK_APPS: AppId[] = APPS.filter((a) => a.showInDock)
+  .map((a) => a.id)
+  .slice(0, MAX_DOCK_APPS);
 
 export const DEFAULT_SETTINGS: OSSettings = {
   theme: 'dark',
@@ -284,6 +297,7 @@ export const DEFAULT_SETTINGS: OSSettings = {
   dockMagnification: true,
   dockMagnificationSize: 1.48,
   dockAutoHide: false,
+  dockStyle: 'docked',
   volume: 65,
   showDesktopIcons: false,
   username: 'macworld',

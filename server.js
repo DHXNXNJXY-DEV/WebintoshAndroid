@@ -803,9 +803,14 @@ async function startServer() {
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "1mb" }));
+  const resolveEmbeddedDir = (name) => {
+    const pubDir = path.resolve(__dirname, "public", name);
+    if (fs.existsSync(pubDir)) return pubDir;
+    return path.resolve(__dirname, "dist", name);
+  };
   app.use(
     "/soundscaper",
-    express.static(path.resolve(__dirname, "public/soundscaper"), {
+    express.static(resolveEmbeddedDir("soundscaper"), {
       index: "index.html",
       maxAge: "1h",
       setHeaders: (res, filePath) => {
@@ -820,6 +825,51 @@ async function startServer() {
       }
     })
   );
+  app.use(
+    "/kubeezcut",
+    express.static(resolveEmbeddedDir("kubeezcut"), {
+      index: "index.html",
+      maxAge: "1h",
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(".wasm")) {
+          res.setHeader("Content-Type", "application/wasm");
+        }
+        if (filePath.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-cache");
+        }
+      }
+    })
+  );
+  app.use(
+    "/cyberchef",
+    express.static(resolveEmbeddedDir("cyberchef"), {
+      index: "index.html",
+      maxAge: "1h",
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(".wasm")) {
+          res.setHeader("Content-Type", "application/wasm");
+        }
+        if (filePath.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-cache");
+        }
+      }
+    })
+  );
+  app.use(
+    "/minipaint",
+    express.static(resolveEmbeddedDir("minipaint"), {
+      index: "index.html",
+      maxAge: "1h",
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-cache");
+        }
+      }
+    })
+  );
+  app.use(["/kubeezcut", "/cyberchef", "/soundscaper", "/minipaint"], (_req, res) => {
+    res.status(404).type("text/plain").send("Embedded app asset not found");
+  });
   app.use((req, res, next) => {
     try {
       if (req.url && decodeURIComponent(req.url.split("?")[0]) === "/office/x2t-3/x2t.wasm") {
@@ -1280,7 +1330,10 @@ ${historyBlock}` : ""
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== "true"
+        hmr: process.env.DISABLE_HMR !== "true",
+        watch: process.env.DISABLE_HMR === "true" ? null : {
+          ignored: ["**/android/**", "**/public/**", "**/dist/**", "**/scripts/**", "**/.git/**"]
+        }
       },
       appType: "spa"
     });

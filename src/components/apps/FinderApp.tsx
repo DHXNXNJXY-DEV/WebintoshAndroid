@@ -1274,6 +1274,106 @@ export const FinderApp: React.FC<FinderAppProps> = ({
             window.addEventListener('mousemove', onMove);
             window.addEventListener('mouseup', onUp);
           }}
+          onTouchStart={(e) => {
+            if (e.touches.length !== 1) return;
+            if (currentFolder === 'applications' || viewMode === 'columns') return;
+            const target = e.target as HTMLElement;
+            if (target.closest('[data-finder-item-id], button, input, a')) return;
+            const container = fileAreaRef.current;
+            if (!container) return;
+
+            const t0 = e.touches[0];
+            const touchId = t0.identifier;
+            const startClientX = t0.clientX;
+            const startClientY = t0.clientY;
+            let activeMarquee = false;
+
+            const getLocalPt = (cx: number, cy: number) => {
+              const s = getViewportScale();
+              const cr = container.getBoundingClientRect();
+              return {
+                x: (cx - cr.left) / s + container.scrollLeft,
+                y: (cy - cr.top) / s + container.scrollTop,
+              };
+            };
+
+            const startPt = getLocalPt(startClientX, startClientY);
+            let lastClientX = startClientX;
+            let lastClientY = startClientY;
+
+            const computeHits = (x1: number, y1: number, x2: number, y2: number) => {
+              const mLeft = Math.min(x1, x2);
+              const mRight = Math.max(x1, x2);
+              const mTop = Math.min(y1, y2);
+              const mBottom = Math.max(y1, y2);
+              if (mRight - mLeft < 3 && mBottom - mTop < 3) return [];
+              suppressClearClickRef.current = true;
+              const s = getViewportScale();
+              const cr = container.getBoundingClientRect();
+              const hits = new Set<string>();
+              container.querySelectorAll<HTMLElement>('[data-finder-item-id]').forEach((node) => {
+                const id = node.dataset.finderItemId;
+                if (!id) return;
+                const r = node.getBoundingClientRect();
+                const iLeft = (r.left - cr.left) / s + container.scrollLeft;
+                const iRight = (r.right - cr.left) / s + container.scrollLeft;
+                const iTop = (r.top - cr.top) / s + container.scrollTop;
+                const iBottom = (r.bottom - cr.top) / s + container.scrollTop;
+                if (iLeft < mRight && iRight > mLeft && iTop < mBottom && iBottom > mTop) {
+                  hits.add(id);
+                }
+              });
+              return Array.from(hits);
+            };
+
+            const onTouchMove = (ev: TouchEvent) => {
+              const t = Array.from(ev.touches).find((item) => item.identifier === touchId);
+              if (!t) return;
+              const dx = t.clientX - startClientX;
+              const dy = t.clientY - startClientY;
+              if (!activeMarquee) {
+                if (Math.hypot(dx, dy) < 5) return;
+                const canScroll = container.scrollHeight > container.clientHeight + 6;
+                if (canScroll && Math.abs(dy) > Math.abs(dx) * 1.4) {
+                  window.removeEventListener('touchmove', onTouchMove);
+                  window.removeEventListener('touchend', onTouchEnd);
+                  window.removeEventListener('touchcancel', onTouchEnd);
+                  return;
+                }
+                activeMarquee = true;
+                setSelectedIds([]);
+              }
+              ev.preventDefault();
+              lastClientX = t.clientX;
+              lastClientY = t.clientY;
+              const pt = getLocalPt(lastClientX, lastClientY);
+              const maxW = Math.max(container.clientWidth, container.scrollWidth);
+              const maxH = Math.max(container.clientHeight, container.scrollHeight);
+              const cx = Math.max(0, Math.min(maxW, pt.x));
+              const cy = Math.max(0, Math.min(maxH, pt.y));
+              setMarquee({ x1: startPt.x, y1: startPt.y, x2: cx, y2: cy });
+              setSelectedIds(computeHits(startPt.x, startPt.y, cx, cy));
+            };
+
+            const onTouchEnd = () => {
+              if (activeMarquee) {
+                const pt = getLocalPt(lastClientX, lastClientY);
+                const maxW = Math.max(container.clientWidth, container.scrollWidth);
+                const maxH = Math.max(container.clientHeight, container.scrollHeight);
+                const cx = Math.max(0, Math.min(maxW, pt.x));
+                const cy = Math.max(0, Math.min(maxH, pt.y));
+                setSelectedIds(computeHits(startPt.x, startPt.y, cx, cy));
+                setMarquee(null);
+              }
+              window.removeEventListener('touchmove', onTouchMove);
+              window.removeEventListener('touchend', onTouchEnd);
+              window.removeEventListener('touchcancel', onTouchEnd);
+            };
+
+            window.addEventListener('touchmove', onTouchMove, { passive: false });
+            window.addEventListener('touchend', onTouchEnd);
+            window.addEventListener('touchcancel', onTouchEnd);
+          }}
           onDragOver={(e) => {
             if (!hasExternalFiles(e.dataTransfer)) return;
             e.preventDefault();

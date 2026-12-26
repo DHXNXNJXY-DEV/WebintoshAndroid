@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Film, Music } from 'lucide-react';
 import {
   AccentColor,
@@ -21,6 +21,7 @@ import {
   INITIAL_BOOKMARKS,
   INITIAL_FILES,
   INITIAL_NOTIFICATIONS,
+  MAX_DOCK_APPS,
   WALLPAPERS,
 } from './data/initialData';
 import { MenuBar } from './components/os/MenuBar';
@@ -85,24 +86,25 @@ import {
   resolveExternalDropNodes,
 } from './utils/externalDrop';
 
-import { FinderApp } from './components/apps/FinderApp';
-import { SafariApp } from './components/apps/SafariApp';
-import { TerminalApp } from './components/apps/TerminalApp';
-import { SystemMonitorApp } from './components/apps/SystemMonitorApp';
-import { VSCodeApp } from './components/apps/VSCodeApp';
-import { DevToolsApp } from './components/apps/DevToolsApp';
-import { WordApp } from './components/apps/WordApp';
-import { ExcelApp } from './components/apps/ExcelApp';
-import { PowerPointApp } from './components/apps/PowerPointApp';
-import { GimpApp } from './components/apps/GimpApp';
-import { PhotoshopApp } from './components/apps/PhotoshopApp';
-import { AdobeReaderApp } from './components/apps/AdobeReaderApp';
-import { VlcApp } from './components/apps/VlcApp';
-import { MusicApp } from './components/apps/MusicApp';
-import { FaceTimeApp } from './components/apps/FaceTimeApp';
-import { PhotosApp } from './components/apps/PhotosApp';
-import { AudacityApp } from './components/apps/AudacityApp';
-import { SystemPreferencesApp } from './components/apps/SystemPreferencesApp';
+const FinderApp = lazy(() => import('./components/apps/FinderApp').then((m) => ({ default: m.FinderApp })));
+const SafariApp = lazy(() => import('./components/apps/SafariApp').then((m) => ({ default: m.SafariApp })));
+const TerminalApp = lazy(() => import('./components/apps/TerminalApp').then((m) => ({ default: m.TerminalApp })));
+const SystemMonitorApp = lazy(() => import('./components/apps/SystemMonitorApp').then((m) => ({ default: m.SystemMonitorApp })));
+const VSCodeApp = lazy(() => import('./components/apps/VSCodeApp').then((m) => ({ default: m.VSCodeApp })));
+const DevToolsApp = lazy(() => import('./components/apps/DevToolsApp').then((m) => ({ default: m.DevToolsApp })));
+const WordApp = lazy(() => import('./components/apps/WordApp').then((m) => ({ default: m.WordApp })));
+const ExcelApp = lazy(() => import('./components/apps/ExcelApp').then((m) => ({ default: m.ExcelApp })));
+const PowerPointApp = lazy(() => import('./components/apps/PowerPointApp').then((m) => ({ default: m.PowerPointApp })));
+const GimpApp = lazy(() => import('./components/apps/GimpApp').then((m) => ({ default: m.GimpApp })));
+const PhotoshopApp = lazy(() => import('./components/apps/PhotoshopApp').then((m) => ({ default: m.PhotoshopApp })));
+const AdobeReaderApp = lazy(() => import('./components/apps/AdobeReaderApp').then((m) => ({ default: m.AdobeReaderApp })));
+const VlcApp = lazy(() => import('./components/apps/VlcApp').then((m) => ({ default: m.VlcApp })));
+const MusicApp = lazy(() => import('./components/apps/MusicApp').then((m) => ({ default: m.MusicApp })));
+const FaceTimeApp = lazy(() => import('./components/apps/FaceTimeApp').then((m) => ({ default: m.FaceTimeApp })));
+const PhotosApp = lazy(() => import('./components/apps/PhotosApp').then((m) => ({ default: m.PhotosApp })));
+const AudacityApp = lazy(() => import('./components/apps/AudacityApp').then((m) => ({ default: m.AudacityApp })));
+const KubeezCutApp = lazy(() => import('./components/apps/KubeezCutApp').then((m) => ({ default: m.KubeezCutApp })));
+const SystemPreferencesApp = lazy(() => import('./components/apps/SystemPreferencesApp').then((m) => ({ default: m.SystemPreferencesApp })));
 
 function loadState<T>(key: string, fallback: T): T {
   try {
@@ -121,11 +123,12 @@ function formatSize(bytes: number): string {
 
 export default function App() {
   const [settings, setSettings] = useState<OSSettings>(() => {
-    const rawLoaded = loadState('catalina_v4_settings', DEFAULT_SETTINGS);
+    const rawLoaded = loadState<Partial<OSSettings> | null>('catalina_v4_settings', DEFAULT_SETTINGS);
+    const safeLoaded = rawLoaded && typeof rawLoaded === 'object' ? rawLoaded : {};
     const loaded = {
       ...DEFAULT_SETTINGS,
-      ...rawLoaded,
-      wallpaper: rawLoaded.wallpaper || 'solid-black',
+      ...safeLoaded,
+      wallpaper: safeLoaded.wallpaper || 'solid-black',
     };
     const migratedUsers: UserAccount[] =
       Array.isArray(loaded.users) && loaded.users.length > 0
@@ -182,6 +185,14 @@ export default function App() {
           else normalizedDock.push('audacity');
         }
       }
+      if (!localStorage.getItem('catalina_kubeezcut_dock_v1')) {
+        localStorage.setItem('catalina_kubeezcut_dock_v1', '1');
+        if (!normalizedDock.includes('kubeezcut')) {
+          const auIdx = normalizedDock.indexOf('audacity');
+          if (auIdx >= 0) normalizedDock.splice(auIdx + 1, 0, 'kubeezcut');
+          else normalizedDock.push('kubeezcut');
+        }
+      }
     } catch {
       // ignore storage availability errors
     }
@@ -191,7 +202,7 @@ export default function App() {
       users: migratedUsers,
       activeUserId: validActiveId,
       autoLogin: loaded.autoLogin !== false,
-      dockApps: normalizedDock,
+      dockApps: normalizedDock.slice(0, MAX_DOCK_APPS),
     };
   });
   const users: UserAccount[] =
@@ -201,12 +212,15 @@ export default function App() {
     : users[0].id;
   const lang: LangCode = normalizeLang(settings.language);
   const t = I18N[lang];
-  const [files, setFiles] = useState<FileItem[]>(() =>
-    loadState('catalina_v3_files', INITIAL_FILES).filter(
-      (f) => f.id !== 'f-dl-1' && f.id !== 'f-pic-1'
-    )
-  );
-  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() => loadState('catalina_v2_bookmarks', INITIAL_BOOKMARKS));
+  const [files, setFiles] = useState<FileItem[]>(() => {
+    const rawFiles = loadState<unknown>('catalina_v3_files', INITIAL_FILES);
+    const list = Array.isArray(rawFiles) ? (rawFiles as FileItem[]) : INITIAL_FILES;
+    return list.filter((f) => f && f.id !== 'f-dl-1' && f.id !== 'f-pic-1');
+  });
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() => {
+    const rawBookmarks = loadState<unknown>('catalina_v2_bookmarks', INITIAL_BOOKMARKS);
+    return Array.isArray(rawBookmarks) ? (rawBookmarks as BookmarkItem[]) : INITIAL_BOOKMARKS;
+  });
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
 
   const [windows, setWindows] = useState<WindowState[]>([]);
@@ -238,6 +252,7 @@ export default function App() {
   }, []);
   const zCounter = useRef(20);
   const closeTimersRef = useRef<Map<string, number>>(new Map());
+  const desktopIconTapRef = useRef<{ id: string; time: number; x: number; y: number } | null>(null);
   const bootTime = useRef(Date.now()).current;
 
   const [liveVideoUrl, setLiveVideoUrl] = useState<string | null>(null);
@@ -581,21 +596,25 @@ export default function App() {
   );
 
   const validDockAppIds = new Set(APPS.map((a) => a.id));
-  const activeDockApps: AppId[] = [
-    'finder',
-    ...Array.from(
-      new Set(
-        (settings.dockApps && settings.dockApps.length > 0 ? settings.dockApps : DEFAULT_DOCK_APPS).filter(
-          (id): id is AppId => validDockAppIds.has(id)
+  const activeDockApps: AppId[] = (
+    [
+      'finder',
+      ...Array.from(
+        new Set(
+          (settings.dockApps && settings.dockApps.length > 0 ? settings.dockApps : DEFAULT_DOCK_APPS).filter(
+            (id): id is AppId => validDockAppIds.has(id)
+          )
         )
-      )
-    ).filter((id) => id !== 'finder'),
-  ];
+      ).filter((id) => id !== 'finder'),
+    ] as AppId[]
+  ).slice(0, MAX_DOCK_APPS);
 
   const handleReorderDockApps = useCallback((nextDockApps: AppId[]) => {
     const valid = new Set(APPS.map((a) => a.id));
     const cleaned = nextDockApps.filter((id): id is AppId => valid.has(id));
-    const normalized: AppId[] = ['finder', ...Array.from(new Set(cleaned)).filter((id) => id !== 'finder')];
+    const normalized: AppId[] = (
+      ['finder', ...Array.from(new Set(cleaned)).filter((id) => id !== 'finder')] as AppId[]
+    ).slice(0, MAX_DOCK_APPS);
     setSettings((s) => ({ ...s, dockApps: normalized }));
   }, []);
 
@@ -605,22 +624,33 @@ export default function App() {
       const appName = getAppName(appId, lang);
       const curBase =
         settings.dockApps && settings.dockApps.length > 0 ? settings.dockApps : DEFAULT_DOCK_APPS;
-      const curNorm: AppId[] = ['finder', ...Array.from(new Set(curBase)).filter((id) => id !== 'finder')];
+      const curNorm: AppId[] = (
+        ['finder', ...Array.from(new Set(curBase)).filter((id) => id !== 'finder')] as AppId[]
+      ).slice(0, MAX_DOCK_APPS);
       const alreadyIn = curNorm.includes(appId);
       if (alreadyIn && insertIndex === undefined) {
         showToast(I18N[lang].alreadyInDockToast(appName));
         return;
       }
+      if (!alreadyIn && curNorm.length >= MAX_DOCK_APPS) {
+        showToast(I18N[lang].dockFullToast(MAX_DOCK_APPS));
+        return;
+      }
       setSettings((s) => {
         const base =
           s.dockApps && s.dockApps.length > 0 ? s.dockApps : DEFAULT_DOCK_APPS;
-        const normalized: AppId[] = ['finder', ...Array.from(new Set(base)).filter((id) => id !== 'finder')];
+        const normalized: AppId[] = (
+          ['finder', ...Array.from(new Set(base)).filter((id) => id !== 'finder')] as AppId[]
+        ).slice(0, MAX_DOCK_APPS);
+        if (!normalized.includes(appId) && normalized.length >= MAX_DOCK_APPS) {
+          return s;
+        }
         const without = normalized.filter((id) => id !== appId);
         const pos =
           insertIndex !== undefined
             ? Math.max(1, Math.min(without.length, insertIndex))
             : without.length;
-        const next = [...without.slice(0, pos), appId, ...without.slice(pos)];
+        const next = [...without.slice(0, pos), appId, ...without.slice(pos)].slice(0, MAX_DOCK_APPS);
         return { ...s, dockApps: next };
       });
       if (!alreadyIn) showToast(I18N[lang].addedToDockToast(appName));
@@ -1544,15 +1574,17 @@ export default function App() {
   const downloads = files.filter((f) => f.parentId === 'downloads');
   const desktopFiles = files.filter((f) => f.parentId === 'desktop');
 
-  const handleDesktopMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('.desktop-icon, .mac-window-frame')) return;
+  const beginDesktopMarquee = (
+    startClientX: number,
+    startClientY: number,
+    addMode: boolean,
+    touchId?: number
+  ) => {
     setContextMenu(null);
     setActiveWinId(null);
-    const addMode = e.shiftKey || e.metaKey || e.ctrlKey;
     const baseSelection = addMode ? [...selectedDesktopIds] : [];
     if (!addMode) setSelectedDesktopIds([]);
-    const startPt = clientToStage(e.clientX, e.clientY);
+    const startPt = clientToStage(startClientX, startClientY);
     setMarquee({ x1: startPt.x, y1: startPt.y, x2: startPt.x, y2: startPt.y });
 
     const computeMarqueeSelection = (x1: number, y1: number, x2: number, y2: number) => {
@@ -1574,7 +1606,6 @@ export default function App() {
         }
       });
       if (!addMode) return Array.from(hits);
-      // Shift/Cmd marquee toggles newly intersected items against baseSelection
       const next = new Set(baseSelection);
       hits.forEach((id) => {
         if (next.has(id)) next.delete(id);
@@ -1583,24 +1614,68 @@ export default function App() {
       return Array.from(next);
     };
 
-    const onMove = (ev: MouseEvent) => {
-      const pt = clientToStage(ev.clientX, ev.clientY);
+    const applyMove = (cx: number, cy: number) => {
+      const pt = clientToStage(cx, cy);
       const clampedX = Math.max(0, Math.min(STAGE_WIDTH, pt.x));
       const clampedY = Math.max(23, Math.min(STAGE_HEIGHT, pt.y));
       setMarquee({ x1: startPt.x, y1: startPt.y, x2: clampedX, y2: clampedY });
       setSelectedDesktopIds(computeMarqueeSelection(startPt.x, startPt.y, clampedX, clampedY));
     };
-    const onUp = (ev: MouseEvent) => {
-      const pt = clientToStage(ev.clientX, ev.clientY);
+
+    const applyEnd = (cx: number, cy: number) => {
+      const pt = clientToStage(cx, cy);
       const clampedX = Math.max(0, Math.min(STAGE_WIDTH, pt.x));
       const clampedY = Math.max(23, Math.min(STAGE_HEIGHT, pt.y));
       setSelectedDesktopIds(computeMarqueeSelection(startPt.x, startPt.y, clampedX, clampedY));
       setMarquee(null);
+    };
+
+    if (touchId !== undefined) {
+      let lastX = startClientX;
+      let lastY = startClientY;
+      const onTouchMove = (ev: TouchEvent) => {
+        const t = Array.from(ev.touches).find((item) => item.identifier === touchId);
+        if (!t) return;
+        ev.preventDefault();
+        lastX = t.clientX;
+        lastY = t.clientY;
+        applyMove(lastX, lastY);
+      };
+      const onTouchEnd = () => {
+        applyEnd(lastX, lastY);
+        window.removeEventListener('touchmove', onTouchMove);
+        window.removeEventListener('touchend', onTouchEnd);
+        window.removeEventListener('touchcancel', onTouchEnd);
+      };
+      window.addEventListener('touchmove', onTouchMove, { passive: false });
+      window.addEventListener('touchend', onTouchEnd);
+      window.addEventListener('touchcancel', onTouchEnd);
+      return;
+    }
+
+    const onMove = (ev: MouseEvent) => applyMove(ev.clientX, ev.clientY);
+    const onUp = (ev: MouseEvent) => {
+      applyEnd(ev.clientX, ev.clientY);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+  };
+
+  const handleDesktopMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('.desktop-icon, .mac-window-frame')) return;
+    beginDesktopMarquee(e.clientX, e.clientY, e.shiftKey || e.metaKey || e.ctrlKey);
+  };
+
+  const handleDesktopTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    if ((e.target as HTMLElement).closest('.desktop-icon, .mac-window-frame, .mac-dock, .mac-menubar, .downloads-stack-popover, [role="dialog"]')) {
+      return;
+    }
+    const t = e.touches[0];
+    beginDesktopMarquee(t.clientX, t.clientY, false, t.identifier);
   };
 
   const getMoveTargetFoldersFor = useCallback(
@@ -2020,6 +2095,12 @@ export default function App() {
             { label: ja ? 'ミュージックフォルダを開く' : 'Open Music Folder', action: () => openApp('finder', { folder: 'music' }) },
             ...windowFooter,
           ];
+        case 'kubeezcut':
+          return [
+            { label: ja ? 'KubeezCutを開く' : 'Open KubeezCut', action: () => openApp('kubeezcut') },
+            { label: ja ? 'ムービーフォルダを開く' : 'Open Downloads Folder', action: () => openApp('finder', { folder: 'downloads' }) },
+            ...windowFooter,
+          ];
         case 'settings':
           return [
             { label: t.showAll, action: () => openApp('settings', { pane: 'home' }) },
@@ -2296,6 +2377,15 @@ export default function App() {
             openFileSeq={win.payload?.seq as number | undefined}
             volume={settings.volume}
             onSaveFile={saveAudioFile}
+            onShowToast={showToast}
+          />
+        );
+      case 'kubeezcut':
+        return (
+          <KubeezCutApp
+            files={files}
+            openFileId={win.payload?.fileId as string | undefined}
+            openFileSeq={win.payload?.seq as number | undefined}
             onShowToast={showToast}
           />
         );
@@ -2768,6 +2858,7 @@ export default function App() {
         {/* Desktop Surface (also accepts external files dragged from user's computer) */}
         <main
           onMouseDown={handleDesktopMouseDown}
+          onTouchStart={handleDesktopTouchStart}
           onContextMenu={handleDesktopContextMenu}
           onDragOver={(e) => {
             if (!Array.from(e.dataTransfer.types || []).includes('Files')) return;
@@ -2803,7 +2894,7 @@ export default function App() {
               desktopPos: targetFolderId === 'desktop' ? { x: pt.x - 42, y: pt.y - 36 } : undefined,
             });
           }}
-          className="absolute inset-0 top-[23px] overflow-hidden"
+          className="absolute inset-0 top-[23px] overflow-hidden touch-none"
         >
           {desktopDropState.active && !desktopDropState.hoverFolderId && (
             <div className="pointer-events-none absolute inset-3 rounded-2xl border-2 border-dashed border-[var(--mac-accent)]/85 bg-[var(--mac-accent)]/10 z-[35] flex items-end justify-center pb-24">
@@ -2980,6 +3071,148 @@ export default function App() {
 
                       window.addEventListener('mousemove', onMove);
                       window.addEventListener('mouseup', onUp);
+                    }}
+                    onTouchStart={(e) => {
+                      if (e.touches.length !== 1) return;
+                      e.stopPropagation();
+                      const t0 = e.touches[0];
+                      const touchId = t0.identifier;
+                      setContextMenu(null);
+                      setActiveWinId(null);
+                      const startClientX = t0.clientX;
+                      const startClientY = t0.clientY;
+                      let lastClientX = startClientX;
+                      let lastClientY = startClientY;
+                      const wasSelected = selectedDesktopIds.includes(file.id);
+                      const dragIds = wasSelected ? selectedDesktopIds : [file.id];
+                      if (!wasSelected) setSelectedDesktopIds([file.id]);
+                      let moved = false;
+
+                      const findHoverDockTarget = (
+                        cx: number,
+                        cy: number
+                      ): { type: 'app'; appId: AppId } | { type: 'downloads' } | { type: 'trash' } | null => {
+                        const trashEl = document.querySelector<HTMLElement>('[data-dock-trash="true"]');
+                        if (trashEl) {
+                          const r = trashEl.getBoundingClientRect();
+                          if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) return { type: 'trash' };
+                        }
+                        const dlEl = document.querySelector<HTMLElement>('[data-dock-downloads="true"]');
+                        if (dlEl) {
+                          const r = dlEl.getBoundingClientRect();
+                          if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) return { type: 'downloads' };
+                        }
+                        const appEls = document.querySelectorAll<HTMLElement>('[data-dock-app-id]');
+                        for (const el of appEls) {
+                          const appId = el.dataset.dockAppId as AppId | undefined;
+                          if (!appId) continue;
+                          const r = el.getBoundingClientRect();
+                          if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) return { type: 'app', appId };
+                        }
+                        return null;
+                      };
+
+                      const findHoverFolder = (cx: number, cy: number): string | null => {
+                        const nodes = document.querySelectorAll<HTMLElement>('[data-desktop-icon-kind="folder"]');
+                        for (const node of nodes) {
+                          const fid = node.dataset.desktopIconId;
+                          if (!fid || dragIds.includes(fid)) continue;
+                          const r = node.getBoundingClientRect();
+                          if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) return fid;
+                        }
+                        return null;
+                      };
+
+                      const onTouchMove = (ev: TouchEvent) => {
+                        const t = Array.from(ev.touches).find((item) => item.identifier === touchId);
+                        if (!t) return;
+                        lastClientX = t.clientX;
+                        lastClientY = t.clientY;
+                        const s = getViewportScale();
+                        const dx = (lastClientX - startClientX) / s;
+                        const dy = (lastClientY - startClientY) / s;
+                        if (!moved && Math.hypot(dx, dy) < 5) return;
+                        ev.preventDefault();
+                        moved = true;
+                        setSelectedDesktopIds(dragIds);
+                        const dockTarget = findHoverDockTarget(lastClientX, lastClientY);
+                        setDockDropPreview(dockTarget);
+                        setDragDesktopGroup({
+                          dx,
+                          dy,
+                          ids: dragIds,
+                          hoverFolderId: dockTarget ? null : findHoverFolder(lastClientX, lastClientY),
+                        });
+                      };
+
+                      const onTouchEnd = () => {
+                        window.removeEventListener('touchmove', onTouchMove);
+                        window.removeEventListener('touchend', onTouchEnd);
+                        window.removeEventListener('touchcancel', onTouchEnd);
+                        setDockDropPreview(null);
+                        if (!moved) {
+                          setDragDesktopGroup(null);
+                          const now = Date.now();
+                          const prev = desktopIconTapRef.current;
+                          if (
+                            prev &&
+                            prev.id === file.id &&
+                            now - prev.time < 360 &&
+                            Math.hypot(lastClientX - prev.x, lastClientY - prev.y) < 30
+                          ) {
+                            desktopIconTapRef.current = null;
+                            if (selectedDesktopIds.length > 1 && selectedDesktopIds.includes(file.id)) {
+                              desktopFiles
+                                .filter((f) => selectedDesktopIds.includes(f.id))
+                                .forEach((f) => handleOpenFile(f));
+                            } else {
+                              handleOpenFile(file);
+                            }
+                          } else {
+                            desktopIconTapRef.current = { id: file.id, time: now, x: lastClientX, y: lastClientY };
+                            setSelectedDesktopIds([file.id]);
+                          }
+                          return;
+                        }
+                        desktopIconTapRef.current = null;
+                        const dockTarget = findHoverDockTarget(lastClientX, lastClientY);
+                        setDragDesktopGroup(null);
+                        if (dockTarget) {
+                          if (dockTarget.type === 'trash') {
+                            dragIds.forEach((id) => moveToTrash(id));
+                            setSelectedDesktopIds([]);
+                          } else if (dockTarget.type === 'downloads') {
+                            void copyFilesToFolder('downloads', dragIds);
+                          } else if (dockTarget.type === 'app') {
+                            openFilesWithDockApp(dockTarget.appId, dragIds);
+                          }
+                          return;
+                        }
+                        const targetFolderId = findHoverFolder(lastClientX, lastClientY);
+                        if (targetFolderId) {
+                          dragIds.forEach((id) => moveFile(id, targetFolderId));
+                          setSelectedDesktopIds([]);
+                          return;
+                        }
+                        const s = getViewportScale();
+                        const dx = (lastClientX - startClientX) / s;
+                        const dy = (lastClientY - startClientY) / s;
+                        dragIds.forEach((id) => {
+                          const targetIdx = desktopFiles.findIndex((f) => f.id === id);
+                          if (targetIdx < 0) return;
+                          const targetFile = desktopFiles[targetIdx];
+                          const defP = getDefaultDesktopPos(targetIdx);
+                          const bx = targetFile.desktopPos?.x ?? defP.x;
+                          const by = targetFile.desktopPos?.y ?? defP.y;
+                          const nx = Math.max(8, Math.min(STAGE_WIDTH - 92, bx + dx));
+                          const ny = Math.max(8, Math.min(STAGE_HEIGHT - 165, by + dy));
+                          updateFile(id, { desktopPos: { x: Math.round(nx), y: Math.round(ny) } });
+                        });
+                      };
+
+                      window.addEventListener('touchmove', onTouchMove, { passive: false });
+                      window.addEventListener('touchend', onTouchEnd);
+                      window.addEventListener('touchcancel', onTouchEnd);
                     }}
                     onDoubleClick={() => {
                       if (selectedDesktopIds.length > 1 && selectedDesktopIds.includes(file.id)) {
@@ -3318,7 +3551,9 @@ export default function App() {
                   });
                 }}
               >
-                {renderAppContent(win)}
+                <Suspense fallback={<div className="w-full h-full bg-neutral-100 dark:bg-neutral-900" />}>
+                  {renderAppContent(win)}
+                </Suspense>
               </WindowFrame>
             );
           })}
@@ -3410,6 +3645,7 @@ export default function App() {
           onMoveToTrash={moveToTrash}
           onToggleAutoHide={() => setSettings((s) => ({ ...s, dockAutoHide: !s.dockAutoHide }))}
           onToggleMagnification={() => setSettings((s) => ({ ...s, dockMagnification: !s.dockMagnification }))}
+          onChangeDockStyle={(style) => setSettings((s) => ({ ...s, dockStyle: style }))}
           onOpenDockPrefs={() => openApp('settings', { pane: 'dock' })}
           onReorderDockApps={handleReorderDockApps}
           onRemoveDockApp={handleRemoveFromDock}
@@ -3441,6 +3677,7 @@ export default function App() {
           open={launchpadOpen}
           lang={lang}
           dockApps={activeDockApps}
+          dockStyle={settings.dockStyle || 'docked'}
           onClose={() => setLaunchpadOpen(false)}
           onOpenApp={openApp}
           onAddToDock={handleAddToDock}

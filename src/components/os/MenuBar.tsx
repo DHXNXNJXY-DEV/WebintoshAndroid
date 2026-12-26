@@ -271,6 +271,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       { label: getAppName('vlc', lang), action: () => onOpenApp('vlc') },
       { label: getAppName('music', lang), action: () => onOpenApp('music') },
       { label: getAppName('audacity', lang), action: () => onOpenApp('audacity') },
+      { label: getAppName('kubeezcut', lang), action: () => onOpenApp('kubeezcut') },
       { label: getAppName('facetime', lang), action: () => onOpenApp('facetime') },
       { label: getAppName('photos', lang), action: () => onOpenApp('photos') },
       { divider: true },

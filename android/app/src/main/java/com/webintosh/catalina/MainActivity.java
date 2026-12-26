@@ -4,11 +4,14 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,6 +19,8 @@ import android.os.Message;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -28,16 +33,22 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -45,27 +56,26 @@ import java.util.Set;
 public class MainActivity extends Activity {
 
     private static final String APP_ORIGIN = "https://appassets.androidplatform.net";
+    private static final String APP_HOST = "appassets.androidplatform.net";
     private static final String OFFICE_CDN_HOST = "office-editor.ziziyi.com";
     private static final String OFFICE_CDN_PREFIX = "/v9.3.0.24-1/";
     private static final String OFFICE_WASM_HOST = "office.ziziyi.com";
+
     private static final int REQ_FILE_CHOOSER = 4101;
     private static final int REQ_MEDIA_PERMS = 4102;
 
     private FrameLayout rootLayout;
     private WebView mainWebView;
-    private FrameLayout safariOverlayContainer;
+    private OccludingFrameLayout safariOverlayContainer;
 
     private final Map<String, WebView> safariTabs = new HashMap<>();
-    private final Map<String, String> safariLastNavUrl = new HashSetMapWrapper().map;
+    private final Map<String, String> safariLastNavUrl = new HashMap<>();
     private String activeSafariTabId = "";
     private boolean safariVisible = false;
 
     private ValueCallback<Uri[]> pendingFileCallback;
     private PermissionRequest pendingWebPermission;
-
-    private static class HashSetMapWrapper {
-        final Map<String, String> map = new HashMap<>();
-    }
+    private OnBackInvokedCallback backInvokedCallback;
 
     @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
     @Override
@@ -73,23 +83,26 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        applyImmersiveFullscreen();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(lp);
+        }
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.BLACK);
         setContentView(rootLayout);
+        applyImmersiveFullscreen();
 
         mainWebView = new WebView(this);
-        configureCommonWebView(mainWebView, false);
+        configureWebView(mainWebView, false);
+        mainWebView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         mainWebView.setLongClickable(false);
         mainWebView.setHapticFeedbackEnabled(false);
         mainWebView.setOnLongClickListener(v -> true);
-
-        // Disable multi-finger zoom gestures at native View level
         mainWebView.setOnTouchListener((v, event) -> event.getPointerCount() > 1);
-
         mainWebView.setWebViewClient(new OfflineOsWebViewClient());
-        mainWebView.setWebChromeClient(new OsWebChromeClient());
+        mainWebView.setWebChromeClient(new MediaAwareWebChromeClient(true));
         mainWebView.addJavascriptInterface(new AndroidSafariBridge(), "AndroidSafariBridge");
 
         rootLayout.addView(mainWebView, new FrameLayout.LayoutParams(
@@ -97,13 +110,21 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
-        safariOverlayContainer = new FrameLayout(this);
+        safariOverlayContainer = new OccludingFrameLayout(this);
         safariOverlayContainer.setBackgroundColor(Color.TRANSPARENT);
         safariOverlayContainer.setVisibility(View.GONE);
         rootLayout.addView(safariOverlayContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback = this::handleBackNavigation;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    backInvokedCallback
+            );
+        }
 
         mainWebView.loadUrl(APP_ORIGIN + "/index.html");
     }
@@ -116,29 +137,41 @@ public class MainActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void applyImmersiveFullscreen() {
-        View decor = getWindow().getDecorView();
-        decor.setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_FULLSCREEN
-        );
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                );
+            }
+        } else {
+            View decor = getWindow().getDecorView();
+            decor.setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+            );
+        }
     }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        // Enforce "No zoom gestures in android version" across the app
+        // Strictly block multi-touch pinch zoom gestures across the entire app
         if (ev.getPointerCount() > 1 && ev.getActionMasked() != MotionEvent.ACTION_CANCEL) {
             return true;
         }
         return super.dispatchTouchEvent(ev);
     }
 
-    @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
-    private void configureCommonWebView(WebView wv, boolean isSafariNativeBrowser) {
+    @SuppressLint("SetJavaScriptEnabled")
+    private void configureWebView(WebView wv, boolean isSafariNativeBrowser) {
         wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
         wv.setVerticalScrollBarEnabled(isSafariNativeBrowser);
         wv.setHorizontalScrollBarEnabled(false);
@@ -147,36 +180,81 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setSupportMultipleWindows(isSafariNativeBrowser);
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
 
-        // Strictly disable zoom controls & pinch zoom
+        // Strictly disable zoom controls and pinch zoom
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
 
         if (isSafariNativeBrowser) {
-            s.setCacheMode(WebSettings.LOAD_DEFAULT);
-            // Authentic desktop macOS Chrome UA so websites render desktop versions cleanly inside Safari
             s.setUserAgentString(
                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
                             + "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             );
-        } else {
-            s.setCacheMode(WebSettings.LOAD_DEFAULT);
         }
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
     }
 
-    // Injects: (1) zero Android tap highlights, (2) zero zoom gestures, (3) touch->mouse drag select & window drag
+    private static class OccludingFrameLayout extends FrameLayout {
+        private final List<RectF> occludedRects = new ArrayList<>();
+
+        OccludingFrameLayout(Context context) {
+            super(context);
+        }
+
+        void setOccludedRects(List<RectF> rects) {
+            occludedRects.clear();
+            occludedRects.addAll(rects);
+            invalidate();
+        }
+
+        private boolean isOccludedPoint(float x, float y) {
+            for (int i = 0; i < occludedRects.size(); i++) {
+                if (occludedRects.get(i).contains(x, y)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent ev) {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && isOccludedPoint(ev.getX(), ev.getY())) {
+                return false;
+            }
+            return super.dispatchTouchEvent(ev);
+        }
+
+        @Override
+        protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+            if (occludedRects.isEmpty()) {
+                return super.drawChild(canvas, child, drawingTime);
+            }
+            int save = canvas.save();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                for (int i = 0; i < occludedRects.size(); i++) {
+                    canvas.clipOutRect(occludedRects.get(i));
+                }
+            }
+            boolean result = super.drawChild(canvas, child, drawingTime);
+            canvas.restoreToCount(save);
+            return result;
+        }
+    }
+
+    // Window dragging, resize handles, desktop/Finder marquee drag-select, and desktop icon dragging
+    // are handled natively via React touch listeners; only apply CSS highlight suppression & zoom blocking here.
     private void injectAndroidTouchAndUiPatch(WebView wv) {
         String js = "(function(){\n"
                 + "if(window.__webintoshAndroidPatched) return;\n"
@@ -209,116 +287,9 @@ public class MainActivity extends Activity {
                 + "  `;\n"
                 + "  (document.head || document.documentElement).appendChild(style);\n"
                 + "} catch(e){}\n"
-                + "\n"
-                + "// Block browser-level zoom gestures\n"
                 + "['gesturestart','gesturechange','gestureend'].forEach(function(evt){\n"
                 + "  window.addEventListener(evt, function(e){ e.preventDefault(); }, {passive:false, capture:true});\n"
                 + "});\n"
-                + "\n"
-                + "function dispatchMouse(target, type, cx, cy, detail){\n"
-                + "  if(!target) return;\n"
-                + "  var ev = new MouseEvent(type, {\n"
-                + "    bubbles: true, cancelable: true, view: window,\n"
-                + "    button: 0, buttons: (type === 'mouseup' || type === 'click' || type === 'dblclick') ? 0 : 1,\n"
-                + "    clientX: cx, clientY: cy, detail: detail || 1\n"
-                + "  });\n"
-                + "  target.dispatchEvent(ev);\n"
-                + "}\n"
-                + "\n"
-                + "var active = null;\n"
-                + "var lastTapTime = 0, lastTapTarget = null, lastTapX = 0, lastTapY = 0;\n"
-                + "\n"
-                + "function classifyTouchTarget(el){\n"
-                + "  if(!el || !(el instanceof Element)) return null;\n"
-                + "  if(el.closest('input, textarea, select, [contenteditable=\"true\"]')) return null;\n"
-                + "  // Resize handles\n"
-                + "  if(el.closest('.cursor-ew-resize, .cursor-ns-resize, .cursor-nwse-resize, .cursor-nesw-resize')) return 'resize';\n"
-                + "  // Window drag titlebars & overlay drag handles (but not buttons inside them)\n"
-                + "  if(!el.closest('button, a, label')) {\n"
-                + "    if(el.closest('.mac-titlebar-active, .mac-titlebar-inactive, [data-window-drag-handle]')) return 'window-drag';\n"
-                + "  }\n"
-                + "  // Desktop icons: drag or tap/double-tap\n"
-                + "  if(el.closest('[data-desktop-icon-id]')) return 'desktop-icon';\n"
-                + "  // Empty desktop canvas -> drag select marquee\n"
-                + "  if(el.closest('main') && !el.closest('.desktop-icon, .mac-window-frame, .mac-dock, .mac-menubar, .downloads-stack-popover, [role=\"dialog\"]')) {\n"
-                + "    return 'desktop-marquee';\n"
-                + "  }\n"
-                + "  // Finder empty canvas -> drag select marquee\n"
-                + "  var win = el.closest('.mac-window-frame');\n"
-                + "  if(win && !el.closest('[data-finder-item-id], button, a, label, canvas, video, pre, code')) {\n"
-                + "    var sc = el.closest('.mac-scrollbar');\n"
-                + "    if(sc && win.querySelector('[data-finder-item-id]')) return 'finder-marquee';\n"
-                + "  }\n"
-                + "  return null;\n"
-                + "}\n"
-                + "\n"
-                + "document.addEventListener('touchstart', function(e){\n"
-                + "  if(e.touches.length > 1){ active = null; e.preventDefault(); return; }\n"
-                + "  var t = e.touches[0];\n"
-                + "  var rawTarget = e.target;\n"
-                + "  var kind = classifyTouchTarget(rawTarget);\n"
-                + "  if(!kind) { active = null; return; }\n"
-                + "  active = {\n"
-                + "    id: t.identifier, kind: kind, target: rawTarget,\n"
-                + "    startX: t.clientX, startY: t.clientY, lastX: t.clientX, lastY: t.clientY,\n"
-                + "    moved: false, startedMouseDown: false\n"
-                + "  };\n"
-                + "  if(kind !== 'finder-marquee') {\n"
-                + "    e.preventDefault();\n"
-                + "    active.startedMouseDown = true;\n"
-                + "    dispatchMouse(rawTarget, 'mousedown', t.clientX, t.clientY, 1);\n"
-                + "  }\n"
-                + "}, {passive:false, capture:true});\n"
-                + "\n"
-                + "document.addEventListener('touchmove', function(e){\n"
-                + "  if(e.touches.length > 1){ e.preventDefault(); return; }\n"
-                + "  if(!active) return;\n"
-                + "  var t = null;\n"
-                + "  for(var i=0;i<e.touches.length;i++){ if(e.touches[i].identifier === active.id){ t = e.touches[i]; break; } }\n"
-                + "  if(!t) return;\n"
-                + "  var dx = t.clientX - active.startX;\n"
-                + "  var dy = t.clientY - active.startY;\n"
-                + "  if(!active.moved && Math.hypot(dx, dy) > 4) {\n"
-                + "    if(active.kind === 'finder-marquee') {\n"
-                + "      var sc = active.target.closest('.mac-scrollbar');\n"
-                + "      var canScroll = sc && sc.scrollHeight > sc.clientHeight + 4;\n"
-                + "      if(canScroll && Math.abs(dy) > Math.abs(dx) * 1.35) {\n"
-                + "        active = null; return;\n"
-                + "      }\n"
-                + "      active.startedMouseDown = true;\n"
-                + "      dispatchMouse(active.target, 'mousedown', active.startX, active.startY, 1);\n"
-                + "    }\n"
-                + "    active.moved = true;\n"
-                + "  }\n"
-                + "  if(active.startedMouseDown) {\n"
-                + "    e.preventDefault();\n"
-                + "    active.lastX = t.clientX;\n"
-                + "    active.lastY = t.clientY;\n"
-                + "    dispatchMouse(window, 'mousemove', t.clientX, t.clientY, 1);\n"
-                + "  }\n"
-                + "}, {passive:false, capture:true});\n"
-                + "\n"
-                + "function finishTouch(e){\n"
-                + "  if(!active) return;\n"
-                + "  var cur = active;\n"
-                + "  active = null;\n"
-                + "  if(!cur.startedMouseDown) return;\n"
-                + "  dispatchMouse(window, 'mouseup', cur.lastX, cur.lastY, 1);\n"
-                + "  if(!cur.moved) {\n"
-                + "    var now = Date.now();\n"
-                + "    var sameTarget = (lastTapTarget === cur.target) || (lastTapTarget && cur.target.closest('[data-desktop-icon-id]') && lastTapTarget.closest('[data-desktop-icon-id]') === cur.target.closest('[data-desktop-icon-id]'));\n"
-                + "    var isDbl = sameTarget && (now - lastTapTime < 340) && Math.hypot(cur.lastX - lastTapX, cur.lastY - lastTapY) < 28;\n"
-                + "    dispatchMouse(cur.target, 'click', cur.lastX, cur.lastY, isDbl ? 2 : 1);\n"
-                + "    if(isDbl) {\n"
-                + "      dispatchMouse(cur.target, 'dblclick', cur.lastX, cur.lastY, 2);\n"
-                + "      lastTapTime = 0; lastTapTarget = null;\n"
-                + "    } else {\n"
-                + "      lastTapTime = now; lastTapTarget = cur.target; lastTapX = cur.lastX; lastTapY = cur.lastY;\n"
-                + "    }\n"
-                + "  }\n"
-                + "}\n"
-                + "document.addEventListener('touchend', finishTouch, {passive:true, capture:true});\n"
-                + "document.addEventListener('touchcancel', finishTouch, {passive:true, capture:true});\n"
                 + "})();";
         wv.evaluateJavascript(js, null);
     }
@@ -332,7 +303,9 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return false;
+            String scheme = request.getUrl().getScheme();
+            return !("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)
+                    || "blob".equalsIgnoreCase(scheme) || "data".equalsIgnoreCase(scheme));
         }
 
         @Override
@@ -342,10 +315,23 @@ public class MainActivity extends Activity {
             String path = uri.getPath();
             if (host == null) return null;
 
+            if (APP_HOST.equalsIgnoreCase(host) && path != null && path.startsWith("/api/")) {
+                Map<String, String> headers = new HashMap<>();
+                headers.put("Cache-Control", "no-store");
+                return new WebResourceResponse(
+                        "application/json",
+                        "utf-8",
+                        404,
+                        "Offline",
+                        headers,
+                        new ByteArrayInputStream("{\"error\":\"offline\"}".getBytes(StandardCharsets.UTF_8))
+                );
+            }
+
             String assetRel = null;
             boolean isBrotliWasm = false;
 
-            if ("appassets.androidplatform.net".equalsIgnoreCase(host)) {
+            if (APP_HOST.equalsIgnoreCase(host)) {
                 if (path == null || path.isEmpty() || "/".equals(path)) {
                     assetRel = "web/index.html";
                 } else {
@@ -375,13 +361,28 @@ public class MainActivity extends Activity {
                 Map<String, String> headers = new HashMap<>();
                 headers.put("Access-Control-Allow-Origin", "*");
                 headers.put("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-                headers.put("Cache-Control", "public, max-age=31536000, immutable");
+                boolean isHtml = assetRel.endsWith(".html") || assetRel.endsWith(".htm");
+                headers.put("Cache-Control", isHtml ? "no-cache" : "public, max-age=31536000, immutable");
                 if (isBrotliWasm) {
                     mime = "application/wasm";
                     headers.put("Content-Encoding", "br");
                 }
                 return new WebResourceResponse(mime, "utf-8", 200, "OK", headers, is);
             } catch (IOException ignored) {
+                if (assetRel.startsWith("web/kubeezcut/")
+                        || assetRel.startsWith("web/soundscaper/")
+                        || assetRel.startsWith("web/minipaint/")) {
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Cache-Control", "no-store");
+                    return new WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            404,
+                            "Not Found",
+                            headers,
+                            new ByteArrayInputStream("Not Found".getBytes(StandardCharsets.UTF_8))
+                    );
+                }
                 return null;
             }
         }
@@ -417,9 +418,94 @@ public class MainActivity extends Activity {
         return "application/octet-stream";
     }
 
-    private class OsWebChromeClient extends WebChromeClient {
+    private void handleWebPermissionRequest(final PermissionRequest request, final boolean allowAppOriginOnly) {
+        runOnUiThread(() -> {
+            Uri origin = request.getOrigin();
+            String scheme = origin != null ? origin.getScheme() : "";
+            String host = origin != null ? origin.getHost() : "";
+            boolean isSecureOrigin = "https".equalsIgnoreCase(scheme);
+            boolean isAppOrigin = isSecureOrigin && APP_HOST.equalsIgnoreCase(host);
+
+            if (!isSecureOrigin || (allowAppOriginOnly && !isAppOrigin)) {
+                request.deny();
+                return;
+            }
+
+            String[] resources = request.getResources();
+            if (resources == null || resources.length == 0) {
+                request.deny();
+                return;
+            }
+
+            boolean wantsCam = false;
+            boolean wantsMic = false;
+            for (String r : resources) {
+                if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) wantsCam = true;
+                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) wantsMic = true;
+            }
+
+            List<String> missingAndroidPerms = new ArrayList<>();
+            if (wantsCam && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                missingAndroidPerms.add(Manifest.permission.CAMERA);
+            }
+            if (wantsMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                missingAndroidPerms.add(Manifest.permission.RECORD_AUDIO);
+            }
+
+            if (!missingAndroidPerms.isEmpty()) {
+                if (pendingWebPermission != null) {
+                    try {
+                        pendingWebPermission.deny();
+                    } catch (Exception ignored) {
+                    }
+                }
+                pendingWebPermission = request;
+                requestPermissions(missingAndroidPerms.toArray(new String[0]), REQ_MEDIA_PERMS);
+                return;
+            }
+
+            grantAllowedResources(request);
+        });
+    }
+
+    private void grantAllowedResources(PermissionRequest request) {
+        String[] requested = request.getResources();
+        if (requested == null || requested.length == 0) {
+            request.deny();
+            return;
+        }
+        boolean hasCam = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        boolean hasMic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        List<String> allowed = new ArrayList<>();
+        for (String r : requested) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) {
+                if (hasCam) allowed.add(r);
+            } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) {
+                if (hasMic) allowed.add(r);
+            } else if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID.equals(r)) {
+                allowed.add(r);
+            }
+        }
+        try {
+            if (allowed.isEmpty()) {
+                request.deny();
+            } else {
+                request.grant(allowed.toArray(new String[0]));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private class MediaAwareWebChromeClient extends WebChromeClient {
+        private final boolean isMainOs;
+
+        MediaAwareWebChromeClient(boolean isMainOs) {
+            this.isMainOs = isMainOs;
+        }
+
         @Override
         public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+            if (!isMainOs) return false;
             if (pendingFileCallback != null) {
                 pendingFileCallback.onReceiveValue(null);
             }
@@ -441,20 +527,14 @@ public class MainActivity extends Activity {
 
         @Override
         public void onPermissionRequest(final PermissionRequest request) {
-            runOnUiThread(() -> {
-                String[] resources = request.getResources();
-                boolean needCam = false;
-                boolean needMic = false;
-                for (String r : resources) {
-                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) needCam = true;
-                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) needMic = true;
-                }
-                if (needCam || needMic) {
-                    request.deny();
-                    return;
-                }
-                request.grant(resources);
-            });
+            handleWebPermissionRequest(request, isMainOs);
+        }
+
+        @Override
+        public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (pendingWebPermission == request) {
+                pendingWebPermission = null;
+            }
         }
     }
 
@@ -464,10 +544,7 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_MEDIA_PERMS && pendingWebPermission != null) {
             PermissionRequest req = pendingWebPermission;
             pendingWebPermission = null;
-            try {
-                req.grant(req.getResources());
-            } catch (Exception ignored) {
-            }
+            grantAllowedResources(req);
         }
     }
 
@@ -491,13 +568,14 @@ public class MainActivity extends Activity {
         pendingFileCallback = null;
     }
 
-    // Native Chromium WebView manager for macOS Safari (no iframe in Android!)
+    @SuppressLint("ClickableViewAccessibility")
     private WebView getOrCreateSafariTab(final String tabId) {
         WebView existing = safariTabs.get(tabId);
         if (existing != null) return existing;
 
         final WebView tabWv = new WebView(this);
-        configureCommonWebView(tabWv, true);
+        configureWebView(tabWv, true);
+        tabWv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         tabWv.setBackgroundColor(Color.WHITE);
         tabWv.setOnTouchListener((v, event) -> event.getPointerCount() > 1);
 
@@ -536,7 +614,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        tabWv.setWebChromeClient(new WebChromeClient() {
+        tabWv.setWebChromeClient(new MediaAwareWebChromeClient(false) {
             @Override
             public void onReceivedTitle(WebView view, String title) {
                 notifySafariTabState(tabId, view, view.getUrl(), title);
@@ -546,7 +624,10 @@ public class MainActivity extends Activity {
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
                 WebView.HitTestResult res = view.getHitTestResult();
                 if (res != null && res.getExtra() != null) {
-                    view.loadUrl(res.getExtra());
+                    String extra = res.getExtra();
+                    if (extra.startsWith("http://") || extra.startsWith("https://")) {
+                        view.loadUrl(extra);
+                    }
                 }
                 return false;
             }
@@ -580,6 +661,7 @@ public class MainActivity extends Activity {
                     String url = obj.optString("url", "");
                     JSONArray tabIdsArr = obj.optJSONArray("tabIds");
                     JSONObject rect = obj.optJSONObject("rect");
+                    JSONArray occludedArr = obj.optJSONArray("occluded");
 
                     Set<String> keepIds = new HashSet<>();
                     if (tabIdsArr != null) {
@@ -604,6 +686,7 @@ public class MainActivity extends Activity {
                     safariVisible = visible;
 
                     if (!visible || activeId.isEmpty() || rect == null) {
+                        safariOverlayContainer.setOccludedRects(new ArrayList<>());
                         safariOverlayContainer.setVisibility(View.GONE);
                         return;
                     }
@@ -618,6 +701,22 @@ public class MainActivity extends Activity {
                     int bottom = (int) Math.round(rect.optDouble("bottom", 0) * ch);
                     int width = Math.max(1, right - left);
                     int height = Math.max(1, bottom - top);
+
+                    List<RectF> occRects = new ArrayList<>();
+                    if (occludedArr != null) {
+                        for (int i = 0; i < occludedArr.length(); i++) {
+                            JSONArray box = occludedArr.optJSONArray(i);
+                            if (box != null && box.length() == 4) {
+                                occRects.add(new RectF(
+                                        (float) (box.optDouble(0, 0) * cw),
+                                        (float) (box.optDouble(1, 0) * ch),
+                                        (float) (box.optDouble(2, 0) * cw),
+                                        (float) (box.optDouble(3, 0) * ch)
+                                ));
+                            }
+                        }
+                    }
+                    safariOverlayContainer.setOccludedRects(occRects);
 
                     WebView activeWv = getOrCreateSafariTab(activeId);
                     if ((url.startsWith("http://") || url.startsWith("https://"))
@@ -641,10 +740,8 @@ public class MainActivity extends Activity {
                             if (w.getVisibility() != View.VISIBLE) {
                                 w.setVisibility(View.VISIBLE);
                             }
-                        } else {
-                            if (w.getVisibility() != View.GONE) {
-                                w.setVisibility(View.GONE);
-                            }
+                        } else if (w.getVisibility() != View.GONE) {
+                            w.setVisibility(View.GONE);
                         }
                     }
 
@@ -715,13 +812,13 @@ public class MainActivity extends Activity {
                 }
                 safariTabs.clear();
                 safariLastNavUrl.clear();
+                safariOverlayContainer.setOccludedRects(new ArrayList<>());
                 safariOverlayContainer.setVisibility(View.GONE);
             });
         }
     }
 
-    @Override
-    public void onBackPressed() {
+    private void handleBackNavigation() {
         if (safariVisible && !activeSafariTabId.isEmpty()) {
             WebView active = safariTabs.get(activeSafariTabId);
             if (active != null && active.canGoBack()) {
@@ -733,11 +830,31 @@ public class MainActivity extends Activity {
             mainWebView.goBack();
             return;
         }
-        super.onBackPressed();
+        finish();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            handleBackNavigation();
+        } else {
+            super.onBackPressed();
+        }
     }
 
     @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback);
+        }
+        if (pendingWebPermission != null) {
+            try {
+                pendingWebPermission.deny();
+            } catch (Exception ignored) {
+            }
+            pendingWebPermission = null;
+        }
         for (WebView wv : safariTabs.values()) {
             wv.destroy();
         }

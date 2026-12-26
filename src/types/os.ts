@@ -17,6 +17,7 @@ export type AppId =
   | 'facetime'
   | 'photos'
   | 'audacity'
+  | 'kubeezcut'
   | 'settings';
 
 export interface AppDefinition {
@@ -119,6 +120,7 @@ export interface OSSettings {
   dockMagnification: boolean;
   dockMagnificationSize: number; // 1..2
   dockAutoHide: boolean;
+  dockStyle?: 'docked' | 'floating';
   volume: number; // 0..100
   showDesktopIcons: boolean;
   username: string;

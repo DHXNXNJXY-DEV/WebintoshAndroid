@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, LayoutGrid, Layers, Minimize2, X } from 'lucide-react';
 import { AppId, FileItem, OSSettings, WindowState } from '../../types/os';
-import { APPS, DEFAULT_DOCK_APPS } from '../../data/initialData';
+import { APPS, DEFAULT_DOCK_APPS, MAX_DOCK_APPS } from '../../data/initialData';
 import { AppIcon, DownloadsFolderIcon, FolderIcon, TrashIcon } from '../icons/CatalinaIcons';
 import { getAppName, I18N, LangCode } from '../../utils/i18n';
 import { ContextMenuItem } from './DesktopContextMenu';
@@ -31,6 +31,7 @@ interface DockProps {
   onMoveToTrash?: (fileId: string) => void;
   onToggleAutoHide?: () => void;
   onToggleMagnification?: () => void;
+  onChangeDockStyle?: (style: 'docked' | 'floating') => void;
   onOpenDockPrefs?: () => void;
   onReorderDockApps?: (nextDockApps: AppId[]) => void;
   onRemoveDockApp?: (appId: AppId) => void;
@@ -141,6 +142,7 @@ export const Dock: React.FC<DockProps> = ({
   onMoveToTrash,
   onToggleAutoHide,
   onToggleMagnification,
+  onChangeDockStyle,
   onOpenDockPrefs,
   onReorderDockApps,
   onRemoveDockApp,
@@ -210,11 +212,15 @@ export const Dock: React.FC<DockProps> = ({
   const rawPinned = (settings.dockApps && settings.dockApps.length > 0 ? settings.dockApps : DEFAULT_DOCK_APPS).filter(
     (id): id is AppId => validAppIdSet.has(id)
   );
-  const pinnedIds: AppId[] = ['finder', ...Array.from(new Set(rawPinned)).filter((id) => id !== 'finder')];
+  const pinnedIds: AppId[] = (
+    ['finder', ...Array.from(new Set(rawPinned)).filter((id) => id !== 'finder')] as AppId[]
+  ).slice(0, MAX_DOCK_APPS);
   const transientRunningIds: AppId[] = Array.from(new Set(openAppIds)).filter(
     (id) => id !== 'launchpad' && !pinnedIds.includes(id)
   );
   const baseSize = settings.dockSize;
+  const isFloating = settings.dockStyle === 'floating';
+  const floatOffset = isFloating ? 8 : 0;
   const liveWindows = windows.filter((w) => !w.closing);
   const minimizedWindows = liveWindows.filter((w) => w.minimized);
 
@@ -380,6 +386,17 @@ export const Dock: React.FC<DockProps> = ({
     },
     { divider: true },
     {
+      label: t.dockStyleDocked,
+      checked: !isFloating,
+      action: () => onChangeDockStyle?.('docked'),
+    },
+    {
+      label: t.dockStyleFloating,
+      checked: isFloating,
+      action: () => onChangeDockStyle?.('floating'),
+    },
+    { divider: true },
+    {
       label: ja ? 'すべてのウインドウを表示' : 'Show All Windows',
       action: onOpenMissionControl,
     },
@@ -469,6 +486,7 @@ export const Dock: React.FC<DockProps> = ({
       } else {
         dockManageItems.push({
           label: t.keepInDock,
+          disabled: pinnedIds.length >= MAX_DOCK_APPS,
           action: () => onAddDockApp?.(appId),
         });
       }
@@ -798,7 +816,11 @@ export const Dock: React.FC<DockProps> = ({
       {preview && !stackOpen && (() => {
         const previewWins = liveWindows.filter((w) => w.appId === preview.appId);
         if (previewWins.length === 0) return null;
-        const cardBottom = baseSize + 24 + (settings.dockMagnification ? Math.round((settings.dockMagnificationSize - 1) * baseSize) : 0);
+        const cardBottom =
+          baseSize +
+          24 +
+          floatOffset +
+          (settings.dockMagnification ? Math.round((settings.dockMagnificationSize - 1) * baseSize) : 0);
         const totalWidth = Math.min(STAGE_WIDTH - 24, previewWins.length * 196 + (previewWins.length - 1) * 10 + 16);
         const leftClamped = Math.max(12, Math.min(STAGE_WIDTH - totalWidth - 12, Math.round(preview.left - totalWidth / 2)));
         const caretLeft = Math.max(20, Math.min(totalWidth - 20, Math.round(preview.left - leftClamped)));
@@ -874,7 +896,12 @@ export const Dock: React.FC<DockProps> = ({
           className="fixed z-[920] pointer-events-none px-2.5 py-1 rounded-[5px] text-[12px] font-medium whitespace-nowrap mac-popover text-neutral-900 dark:text-neutral-100 -translate-x-1/2"
           style={{
             left: tooltip.left,
-            bottom: `${baseSize + 24 + (settings.dockMagnification ? Math.round((settings.dockMagnificationSize - 1) * baseSize) : 0)}px`,
+            bottom: `${
+              baseSize +
+              24 +
+              floatOffset +
+              (settings.dockMagnification ? Math.round((settings.dockMagnificationSize - 1) * baseSize) : 0)
+            }px`,
           }}
         >
           {tooltip.label}
@@ -903,8 +930,10 @@ export const Dock: React.FC<DockProps> = ({
       )}
 
       <div
-        className={`fixed bottom-0 left-0 right-0 z-[850] flex justify-center pointer-events-none transition-transform duration-200 ease-out ${
-          hidden ? 'translate-y-[110%]' : 'translate-y-0'
+        className={`fixed bottom-0 left-0 right-0 z-[850] flex justify-center pointer-events-none transition-all duration-200 ease-out ${
+          isFloating ? 'pb-[8px]' : ''
+        } ${
+          hidden ? 'translate-y-[125%]' : 'translate-y-0'
         }`}
         onMouseLeave={() => {
           handleMouseLeave();
@@ -915,17 +944,21 @@ export const Dock: React.FC<DockProps> = ({
           ref={dockRef}
           onMouseMove={handleMouseMove}
           onContextMenu={(e) => openDockMenu(e, dockOptionsItems())}
-          className={`mac-dock pointer-events-auto flex items-end gap-[5px] px-[8px] pt-[5px] pb-[6px] rounded-t-[6px] max-w-[98%] overflow-x-visible ${
+          className={`pointer-events-auto flex items-end gap-[5px] pt-[5px] pb-[6px] max-w-[98%] overflow-x-visible transition-[border-radius,padding,background-color,box-shadow] duration-200 ease-out ${
+            isFloating
+              ? 'mac-dock-floating px-[10px] rounded-[18px]'
+              : 'mac-dock px-[8px] rounded-t-[6px]'
+          } ${
             entered ? 'animate-mac-dock-in' : ''
           }`}
-          style={{ height: `${baseSize + 15}px` }}
+          style={{ height: `${baseSize + (isFloating ? 16 : 15)}px` }}
         >
           {(() => {
             const activePinnedIds = dragDock ? dragDock.previewPinnedIds : pinnedIds;
             const displayedAppIds = [
               ...activePinnedIds,
               ...transientRunningIds.filter((id) => !activePinnedIds.includes(id)),
-            ];
+            ].slice(0, MAX_DOCK_APPS);
             return displayedAppIds.map((appId, index) => {
               const app = APPS.find((a) => a.id === appId);
               if (!app) return null;

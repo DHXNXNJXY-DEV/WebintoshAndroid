@@ -527,6 +527,7 @@ export const TerminalApp: React.FC<TerminalAppProps> = ({
         else if (target === 'photoshop' || target === 'ps') onOpenApp('photoshop');
         else if (target === 'acrobat' || target === 'reader' || target === 'pdf' || target === 'adobe') onOpenApp('acrobat');
         else if (target === 'vlc' || target === 'video') onOpenApp('vlc');
+        else if (target === 'kubeezcut' || target === 'cut' || target === 'videoeditor') onOpenApp('kubeezcut');
         else if (target === 'music' || target === 'itunes') onOpenApp('music');
         else if (target === 'settings' || target === 'preferences') onOpenApp('settings');
         else if (target === 'launchpad') onOpenApp('launchpad');

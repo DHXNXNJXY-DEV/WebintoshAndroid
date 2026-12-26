@@ -7,16 +7,29 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+let aiClient: GoogleGenAI | null = null;
+let audioAiClient: GoogleGenAI | null = null;
 
-const audioAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getAi(): GoogleGenAI {
+  if (!aiClient) {
+    aiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return aiClient;
+}
+
+function getAudioAi(): GoogleGenAI {
+  if (!audioAiClient) {
+    audioAiClient = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return audioAiClient;
+}
 
 const SIRI_APP_IDS = [
   'finder',
@@ -964,10 +977,16 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
 
+  const resolveEmbeddedDir = (name: string) => {
+    const pubDir = path.resolve(__dirname, 'public', name);
+    if (fs.existsSync(pubDir)) return pubDir;
+    return path.resolve(__dirname, 'dist', name);
+  };
+
   // Serve extracted Soundscaper (Audacity 4) audio editor bundle directly with scoped isolation headers
   app.use(
     '/soundscaper',
-    express.static(path.resolve(__dirname, 'public/soundscaper'), {
+    express.static(resolveEmbeddedDir('soundscaper'), {
       index: 'index.html',
       maxAge: '1h',
       setHeaders: (res, filePath) => {
@@ -983,18 +1002,68 @@ async function startServer() {
     })
   );
 
-  // Preserve pre-Brotli header for baotlake/office-website x2t.wasm
-  app.use((req, res, next) => {
-    try {
-      if (req.url && decodeURIComponent(req.url.split('?')[0]) === '/office/x2t-3/x2t.wasm') {
-        res.setHeader('Content-Encoding', 'br');
-        res.setHeader('Content-Type', 'application/wasm');
-        res.setHeader('Cache-Control', 'public, max-age=31556952, immutable');
-      }
-    } catch {
-      // ignore malformed URL encoding
+  // Serve built KubeezCut video editor and miniPaint bundles directly
+  app.use(
+    '/kubeezcut',
+    express.static(resolveEmbeddedDir('kubeezcut'), {
+      index: 'index.html',
+      maxAge: '1h',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.wasm')) {
+          res.setHeader('Content-Type', 'application/wasm');
+        }
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    })
+  );
+
+  app.use(
+    '/minipaint',
+    express.static(resolveEmbeddedDir('minipaint'), {
+      index: 'index.html',
+      maxAge: '1h',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    })
+  );
+
+  // Serve ONLYOFFICE & static public assets directly in Express so large binary/HTML trees bypass Vite middleware
+  app.use(
+    '/office',
+    express.static(resolveEmbeddedDir('office'), {
+      maxAge: '1h',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(`${path.sep}x2t.wasm`) || filePath.endsWith('/x2t.wasm')) {
+          res.setHeader('Content-Encoding', 'br');
+          res.setHeader('Content-Type', 'application/wasm');
+          res.setHeader('Cache-Control', 'public, max-age=31556952, immutable');
+        } else if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    })
+  );
+
+  app.use('/assets', express.static(resolveEmbeddedDir('assets'), { maxAge: '1h' }));
+
+  app.get('/sw.js', (_req, res, next) => {
+    const swPath = path.resolve(__dirname, 'public', 'sw.js');
+    if (fs.existsSync(swPath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(swPath);
+      return;
     }
     next();
+  });
+
+  // Never fall back to Webintosh index.html for missing embedded app subpaths
+  app.use(['/kubeezcut', '/soundscaper', '/minipaint', '/office'], (_req, res) => {
+    res.status(404).type('text/plain').send('Embedded app asset not found');
   });
 
   // Live iframe-free web engine: fetch, sanitize, and rewrite external pages server-side
@@ -1370,7 +1439,7 @@ async function startServer() {
       .join('\n');
 
     try {
-      const turn1 = await ai.interactions.create({
+      const turn1 = await getAi().interactions.create({
         model: 'gemini-3.5-flash-lite',
         input: [{ type: 'user_input', content: [{ type: 'text', text: message }] }],
         system_instruction: systemInstruction,
@@ -1455,7 +1524,7 @@ async function startServer() {
 
         if (needsFollowUp) {
           try {
-            const turn2 = await ai.interactions.create({
+            const turn2 = await getAi().interactions.create({
               model: 'gemini-3.5-flash-lite',
               input: [
                 { type: 'user_input', content: [{ type: 'text', text: message }] },
@@ -1530,7 +1599,7 @@ async function startServer() {
     const language = body?.lang === 'ja' ? 'ja-JP' : 'en-US';
 
     try {
-      const interaction = await audioAi.interactions.create({
+      const interaction = await getAudioAi().interactions.create({
         model: 'gemini-3.8-flash-lite-tts',
         input: [
           {
@@ -1570,9 +1639,20 @@ async function startServer() {
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      optimizeDeps: {
+        entries: ['index.html'],
+      },
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: process.env.DISABLE_HMR !== 'true',
+        ws: process.env.DISABLE_HMR === 'true' ? false : undefined,
+        watch:
+          process.env.DISABLE_HMR === 'true'
+            ? null
+            : {
+                ignored: ['**/android/**', '**/public/**', '**/dist/**', '**/scripts/**', '**/.git/**'],
+              },
       },
       appType: 'spa',
     });

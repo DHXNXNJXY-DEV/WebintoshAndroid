@@ -9,6 +9,7 @@ MANIFEST="$ANDROID_DIR/app/src/main/AndroidManifest.xml"
 JAVA_SRC="$ANDROID_DIR/app/src/main/java"
 BUILD_DIR="$ANDROID_DIR/build"
 APK_OUT_DIR="$BUILD_DIR/outputs/apk/release"
+ICON_SRC="$ROOT_DIR/public/assets/aistudio/Apple_ixANenuRty_lowResPng-1b6c364d19_fb0d5e80.png"
 
 # 1. Resolve JAVA_HOME & javac
 if [ -z "${JAVA_HOME:-}" ] || [ ! -x "${JAVA_HOME:-}/bin/javac" ]; then
@@ -73,17 +74,17 @@ for sdk in "${CANDIDATE_SDKS[@]}"; do
   fi
 done
 
-# If either tool is missing, provision Android SDK into a guaranteed writable directory
 if [ -z "$BUILD_TOOLS" ] || [ -z "$PLATFORM_JAR" ]; then
   ANDROID_HOME="/tmp/android-sdk"
   echo "Provisioning Android SDK to $ANDROID_HOME..."
   mkdir -p "$ANDROID_HOME/cmdline-tools"
   if [ ! -d "$ANDROID_HOME/cmdline-tools/latest" ]; then
     curl -sSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
-    unzip -q -o /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
+    python3 -c 'import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' /tmp/cmdline-tools.zip "$ANDROID_HOME/cmdline-tools"
     mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
     rm -f /tmp/cmdline-tools.zip
   fi
+  chmod +x "$ANDROID_HOME/cmdline-tools/latest/bin/"*
   export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
   yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
   sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0"
@@ -100,19 +101,38 @@ echo "  ANDROID_HOME: $ANDROID_HOME"
 echo "  BUILD_TOOLS: $BUILD_TOOLS"
 echo "  PLATFORM_JAR: $PLATFORM_JAR"
 
-# Synchronize web assets if dist is present
+# Clean previous build outputs cleanly before compiling
+rm -rf "$BUILD_DIR"
+
+# Synchronize web assets if dist/ is present
 if [ -d "$ROOT_DIR/dist" ] && [ -f "$ROOT_DIR/android/scripts/bundle_offline_assets.py" ]; then
   python3 "$ROOT_DIR/android/scripts/bundle_offline_assets.py"
 fi
 
-echo "[1/6] Generating Android launcher icons via Pure Python PNG generator..."
+echo "[1/6] Generating exact squircle launcher icons & SVG..."
 mkdir -p "$BUILD_DIR/gen" "$BUILD_DIR/obj" "$BUILD_DIR/compiled_res" "$BUILD_DIR/dex" "$APK_OUT_DIR"
 
-python3 - "$RES_DIR" "$ROOT_DIR/public/assets/aistudio/Apple_ixANenuRty_lowResPng-1b6c364d19_fb0d5e80.png" << 'PYEOF'
-import os, sys, struct, zlib, math
+# Ensure no adaptive icon XMLs override the exact squircle artwork
+rm -rf "$RES_DIR/mipmap-anydpi-v26" "$RES_DIR/drawable/ic_launcher_background.xml" "$RES_DIR/drawable/ic_launcher_foreground.xml"
 
-res_dir = sys.argv[1]
-src_png = sys.argv[2]
+python3 - "$RES_DIR" "$ICON_SRC" "$ANDROID_DIR/apple-icon.svg" << 'PYEOF'
+import base64, os, sys, struct, zlib
+
+res_dir, src_png, out_svg = sys.argv[1], sys.argv[2], sys.argv[3]
+
+with open(src_png, "rb") as f:
+    orig_png_bytes = f.read()
+
+# Ensure exact bit-accurate SVG copy exists
+b64 = base64.b64encode(orig_png_bytes).decode("ascii")
+svg = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">\n'
+    f'  <image href="data:image/png;base64,{b64}" width="256" height="256" />\n'
+    '</svg>\n'
+)
+if not os.path.isfile(out_svg):
+    with open(out_svg, "w", encoding="utf-8") as f:
+        f.write(svg)
 
 def load_png_rgba(path):
     with open(path, "rb") as f:
@@ -120,15 +140,16 @@ def load_png_rgba(path):
         palette = []
         transparency = []
         idat = b""
-        w, h = 0, 0
+        w = h = color_type = 0
         while True:
             hdr = f.read(8)
-            if not hdr: break
+            if not hdr:
+                break
             chunk_len, tag = struct.unpack("!I4s", hdr)
             data = f.read(chunk_len)
             f.read(4)
             if tag == b"IHDR":
-                w, h = struct.unpack("!2I", data[:8])
+                w, h, _bd, color_type = struct.unpack("!2I2B", data[:10])
             elif tag == b"PLTE":
                 for i in range(0, len(data), 3):
                     palette.append((data[i], data[i+1], data[i+2]))
@@ -139,102 +160,92 @@ def load_png_rgba(path):
             elif tag == b"IEND":
                 break
     raw = zlib.decompress(idat)
-    stride = 1 + w
     rgba = bytearray(w * h * 4)
-    for y in range(h):
-        for x in range(w):
-            idx = raw[y * stride + 1 + x]
-            r, g, b = palette[idx]
-            a = transparency[idx] if idx < len(transparency) else 255
-            pos = (y * w + x) * 4
-            rgba[pos] = r
-            rgba[pos+1] = g
-            rgba[pos+2] = b
-            rgba[pos+3] = a
+    if color_type == 3:
+        stride = 1 + w
+        for y in range(h):
+            for x in range(w):
+                idx = raw[y * stride + 1 + x]
+                r, g, b = palette[idx]
+                a = transparency[idx] if idx < len(transparency) else 255
+                pos = (y * w + x) * 4
+                rgba[pos:pos+4] = bytes((r, g, b, a))
+    elif color_type == 6:
+        stride = 1 + w * 4
+        for y in range(h):
+            start = y * stride + 1
+            rgba[y * w * 4:(y + 1) * w * 4] = raw[start:start + w * 4]
+    elif color_type == 2:
+        stride = 1 + w * 3
+        for y in range(h):
+            for x in range(w):
+                p = y * stride + 1 + x * 3
+                pos = (y * w + x) * 4
+                rgba[pos:pos+4] = bytes((raw[p], raw[p+1], raw[p+2], 255))
     return w, h, rgba
 
 src_w, src_h, src_rgba = load_png_rgba(src_png)
 
-def resample_rgba(target_w, target_h, round_mask=False):
-    out = bytearray(target_w * target_h * 4)
-    cx = (target_w - 1) / 2.0
-    cy = (target_h - 1) / 2.0
-    radius = min(target_w, target_h) / 2.0
-
-    scale_x = src_w / float(target_w)
-    scale_y = src_h / float(target_h)
-
-    for ty in range(target_h):
-        sy = ty * scale_y
-        sy0 = int(math.floor(sy))
+def resample_rgba(tw, th):
+    if tw == src_w and th == src_h:
+        return src_rgba
+    out = bytearray(tw * th * 4)
+    sx_ratio = src_w / float(tw)
+    sy_ratio = src_h / float(th)
+    for ty in range(th):
+        sy = ty * sy_ratio
+        sy0 = int(sy)
         sy1 = min(sy0 + 1, src_h - 1)
         fy = sy - sy0
-        for tx in range(target_w):
-            sx = tx * scale_x
-            sx0 = int(math.floor(sx))
+        for tx in range(tw):
+            sx = tx * sx_ratio
+            sx0 = int(sx)
             sx1 = min(sx0 + 1, src_w - 1)
             fx = sx - sx0
-
             p00 = (sy0 * src_w + sx0) * 4
             p10 = (sy0 * src_w + sx1) * 4
             p01 = (sy1 * src_w + sx0) * 4
             p11 = (sy1 * src_w + sx1) * 4
-
             w00 = (1.0 - fx) * (1.0 - fy)
             w10 = fx * (1.0 - fy)
             w01 = (1.0 - fx) * fy
             w11 = fx * fy
-
-            r = int(src_rgba[p00]*w00 + src_rgba[p10]*w10 + src_rgba[p01]*w01 + src_rgba[p11]*w11)
-            g = int(src_rgba[p00+1]*w00 + src_rgba[p10+1]*w10 + src_rgba[p01+1]*w01 + src_rgba[p11+1]*w11)
-            b = int(src_rgba[p00+2]*w00 + src_rgba[p10+2]*w10 + src_rgba[p01+2]*w01 + src_rgba[p11+2]*w11)
-            a = int(src_rgba[p00+3]*w00 + src_rgba[p10+3]*w10 + src_rgba[p01+3]*w01 + src_rgba[p11+3]*w11)
-
-            if round_mask:
-                dist = math.hypot(tx - cx, ty - cy)
-                if dist > radius:
-                    a = 0
-                elif dist > radius - 1.0:
-                    a = int(a * (radius - dist))
-
-            pos = (ty * target_w + tx) * 4
-            out[pos] = max(0, min(255, r))
-            out[pos+1] = max(0, min(255, g))
-            out[pos+2] = max(0, min(255, b))
-            out[pos+3] = max(0, min(255, a))
+            pos = (ty * tw + tx) * 4
+            for c in range(4):
+                v = int(src_rgba[p00+c]*w00 + src_rgba[p10+c]*w10 + src_rgba[p01+c]*w01 + src_rgba[p11+c]*w11)
+                out[pos+c] = max(0, min(255, v))
     return out
 
-def encode_png(width, height, rgba_data):
-    def png_chunk(tag, data):
+def encode_png(w, h, rgba):
+    def chunk(tag, data):
         return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
     raw = bytearray()
-    for y in range(height):
+    for y in range(h):
         raw.append(0)
-        start = y * width * 4
-        raw.extend(rgba_data[start:start + width * 4])
+        s = y * w * 4
+        raw.extend(rgba[s:s + w * 4])
+    ihdr = struct.pack("!2I5B", w, h, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
 
-    compressed = zlib.compress(bytes(raw), 9)
-    ihdr = struct.pack("!2I5B", width, height, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr) + png_chunk(b"IDAT", compressed) + png_chunk(b"IEND", b"")
+for folder, px in [
+    ("mipmap-mdpi", 48),
+    ("mipmap-hdpi", 72),
+    ("mipmap-xhdpi", 96),
+    ("mipmap-xxhdpi", 144),
+    ("mipmap-xxxhdpi", 192),
+]:
+    out_dir = os.path.join(res_dir, folder)
+    os.makedirs(out_dir, exist_ok=True)
+    png = encode_png(px, px, resample_rgba(px, px))
+    for fn in ("ic_launcher.png", "ic_launcher_round.png"):
+        with open(os.path.join(out_dir, fn), "wb") as f:
+            f.write(png)
 
-sizes = {
-    "mipmap-mdpi": 48,
-    "mipmap-hdpi": 72,
-    "mipmap-xhdpi": 96,
-    "mipmap-xxhdpi": 144,
-    "mipmap-xxxhdpi": 192,
-}
-
-for folder, px in sizes.items():
-    out_folder = os.path.join(res_dir, folder)
-    os.makedirs(out_folder, exist_ok=True)
-    std_data = encode_png(px, px, resample_rgba(px, px, round_mask=False))
-    rnd_data = encode_png(px, px, resample_rgba(px, px, round_mask=True))
-    with open(os.path.join(out_folder, "ic_launcher.png"), "wb") as f:
-        f.write(std_data)
-    with open(os.path.join(out_folder, "ic_launcher_round.png"), "wb") as f:
-        f.write(rnd_data)
+nodpi_dir = os.path.join(res_dir, "mipmap-nodpi")
+os.makedirs(nodpi_dir, exist_ok=True)
+for fn in ("ic_launcher.png", "ic_launcher_round.png"):
+    with open(os.path.join(nodpi_dir, fn), "wb") as f:
+        f.write(orig_png_bytes)
 PYEOF
 
 echo "[2/6] Compiling Android resources with aapt2..."
@@ -254,6 +265,7 @@ echo "[4/6] Compiling Java sources -> classes.dex..."
 find "$JAVA_SRC" "$BUILD_DIR/gen" -name "*.java" > "$BUILD_DIR/sources.txt"
 "$JAVA_HOME/bin/javac" \
   --release 11 \
+  -Xlint:deprecation \
   -cp "$PLATFORM_JAR" \
   -d "$BUILD_DIR/obj" \
   @"$BUILD_DIR/sources.txt"
@@ -270,13 +282,11 @@ echo "[5/6] Packaging classes.dex & aligning APK..."
 cp "$BUILD_DIR/app-base.apk" "$BUILD_DIR/app-unaligned.apk"
 python3 - "$BUILD_DIR/app-unaligned.apk" "$BUILD_DIR/dex" << 'PYEOF'
 import sys, zipfile, os
-apk_path = sys.argv[1]
-dex_dir = sys.argv[2]
+apk_path, dex_dir = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(apk_path, "a", zipfile.ZIP_DEFLATED) as zf:
-    for fn in os.listdir(dex_dir):
+    for fn in sorted(os.listdir(dex_dir)):
         if fn.endswith(".dex"):
-            fp = os.path.join(dex_dir, fn)
-            zf.write(fp, fn)
+            zf.write(os.path.join(dex_dir, fn), fn)
 PYEOF
 
 "$BUILD_TOOLS/zipalign" -f -p 4 "$BUILD_DIR/app-unaligned.apk" "$BUILD_DIR/app-aligned.apk"

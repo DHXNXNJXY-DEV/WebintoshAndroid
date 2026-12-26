@@ -310,24 +310,53 @@ export const WindowFrame: React.FC<WindowFrameProps> = ({
 
   useEffect(() => stopAnim, [stopAnim]);
 
-  const startDrag = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button, input, select, textarea, a, label')) return;
+  const beginDrag = (
+    startX: number,
+    startY: number,
+    target: HTMLElement | null,
+    touchId?: number
+  ) => {
+    if (target?.closest('button, input, select, textarea, a, label')) return;
     if (win.maximized || win.closing) return;
-    e.preventDefault();
-    e.stopPropagation();
     onFocus();
     setIsInteracting(true);
-    const startX = e.clientX;
-    const startY = e.clientY;
     const initX = win.x;
     const initY = win.y;
 
-    const onMove = (ev: MouseEvent) => {
+    const applyMove = (cx: number, cy: number) => {
       const s = getViewportScale();
-      const nx = Math.max(-win.width + 120, Math.min(STAGE_WIDTH - 120, initX + (ev.clientX - startX) / s));
-      const ny = Math.max(23, Math.min(STAGE_HEIGHT - 60, initY + (ev.clientY - startY) / s));
+      const nx = Math.max(-win.width + 120, Math.min(STAGE_WIDTH - 120, initX + (cx - startX) / s));
+      const ny = Math.max(23, Math.min(STAGE_HEIGHT - 60, initY + (cy - startY) / s));
       onUpdateBounds({ x: nx, y: ny });
     };
+
+    if (touchId !== undefined) {
+      const findTouch = (list: TouchList): Touch | null => {
+        for (let i = 0; i < list.length; i += 1) {
+          if (list[i].identifier === touchId) return list[i];
+        }
+        return null;
+      };
+      const onTouchMove = (ev: TouchEvent) => {
+        const t = findTouch(ev.touches);
+        if (!t) return;
+        ev.preventDefault();
+        applyMove(t.clientX, t.clientY);
+      };
+      const onTouchEnd = (ev: TouchEvent) => {
+        if (ev.touches.length > 0 && findTouch(ev.touches)) return;
+        setIsInteracting(false);
+        window.removeEventListener('touchmove', onTouchMove);
+        window.removeEventListener('touchend', onTouchEnd);
+        window.removeEventListener('touchcancel', onTouchEnd);
+      };
+      window.addEventListener('touchmove', onTouchMove, { passive: false });
+      window.addEventListener('touchend', onTouchEnd);
+      window.addEventListener('touchcancel', onTouchEnd);
+      return;
+    }
+
+    const onMove = (ev: MouseEvent) => applyMove(ev.clientX, ev.clientY);
     const onUp = () => {
       setIsInteracting(false);
       window.removeEventListener('mousemove', onMove);
@@ -337,20 +366,34 @@ export const WindowFrame: React.FC<WindowFrameProps> = ({
     window.addEventListener('mouseup', onUp);
   };
 
-  const startResize = (dir: string) => (e: React.MouseEvent) => {
-    if (!resizable || win.maximized || win.closing) return;
+  const startDrag = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button, input, select, textarea, a, label')) return;
+    if (win.maximized || win.closing) return;
     e.preventDefault();
     e.stopPropagation();
+    beginDrag(e.clientX, e.clientY, e.target as HTMLElement);
+  };
+
+  const startDragTouch = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, select, textarea, a, label')) return;
+    if (win.maximized || win.closing) return;
+    const t = e.touches[0];
+    e.stopPropagation();
+    beginDrag(t.clientX, t.clientY, target, t.identifier);
+  };
+
+  const beginResize = (dir: string, startX: number, startY: number, touchId?: number) => {
+    if (!resizable || win.maximized || win.closing) return;
     onFocus();
     setIsInteracting(true);
-    const startX = e.clientX;
-    const startY = e.clientY;
     const { x, y, width, height } = win;
 
-    const onMove = (ev: MouseEvent) => {
+    const applyResize = (cx: number, cy: number) => {
       const s = getViewportScale();
-      const dx = (ev.clientX - startX) / s;
-      const dy = (ev.clientY - startY) / s;
+      const dx = (cx - startX) / s;
+      const dy = (cy - startY) / s;
       let nx = x;
       let ny = y;
       let nw = width;
@@ -375,6 +418,33 @@ export const WindowFrame: React.FC<WindowFrameProps> = ({
       onUpdateBounds({ x: nx, y: ny, width: nw, height: nh });
     };
 
+    if (touchId !== undefined) {
+      const findTouch = (list: TouchList): Touch | null => {
+        for (let i = 0; i < list.length; i += 1) {
+          if (list[i].identifier === touchId) return list[i];
+        }
+        return null;
+      };
+      const onTouchMove = (ev: TouchEvent) => {
+        const t = findTouch(ev.touches);
+        if (!t) return;
+        ev.preventDefault();
+        applyResize(t.clientX, t.clientY);
+      };
+      const onTouchEnd = (ev: TouchEvent) => {
+        if (ev.touches.length > 0 && findTouch(ev.touches)) return;
+        setIsInteracting(false);
+        window.removeEventListener('touchmove', onTouchMove);
+        window.removeEventListener('touchend', onTouchEnd);
+        window.removeEventListener('touchcancel', onTouchEnd);
+      };
+      window.addEventListener('touchmove', onTouchMove, { passive: false });
+      window.addEventListener('touchend', onTouchEnd);
+      window.addEventListener('touchcancel', onTouchEnd);
+      return;
+    }
+
+    const onMove = (ev: MouseEvent) => applyResize(ev.clientX, ev.clientY);
     const onUp = () => {
       setIsInteracting(false);
       window.removeEventListener('mousemove', onMove);
@@ -382,6 +452,20 @@ export const WindowFrame: React.FC<WindowFrameProps> = ({
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+  };
+
+  const startResize = (dir: string) => (e: React.MouseEvent) => {
+    if (!resizable || win.maximized || win.closing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    beginResize(dir, e.clientX, e.clientY);
+  };
+
+  const startResizeTouch = (dir: string) => (e: React.TouchEvent) => {
+    if (!resizable || win.maximized || win.closing || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    e.stopPropagation();
+    beginResize(dir, t.clientX, t.clientY, t.identifier);
   };
 
   const isHidden = phase === 'minimized';
@@ -413,6 +497,11 @@ export const WindowFrame: React.FC<WindowFrameProps> = ({
     <div
       ref={frameRef}
       onMouseDown={(e) => {
+        if (isClosing) return;
+        e.stopPropagation();
+        onFocus();
+      }}
+      onTouchStart={(e) => {
         if (isClosing) return;
         e.stopPropagation();
         onFocus();
@@ -511,6 +600,13 @@ export const WindowFrame: React.FC<WindowFrameProps> = ({
                 startDrag(e);
               }
             }}
+            onTouchStart={(e) => {
+              if (e.touches.length !== 1) return;
+              const target = e.target as HTMLElement;
+              if (target.closest('[data-window-drag-handle]') && !target.closest('button, input, select, textarea, a, label')) {
+                startDragTouch(e);
+              }
+            }}
             onDoubleClick={(e) => {
               if (!resizable || isClosing) return;
               const target = e.target as HTMLElement;
@@ -527,8 +623,9 @@ export const WindowFrame: React.FC<WindowFrameProps> = ({
           {/* Titlebar */}
           <div
             onMouseDown={startDrag}
+            onTouchStart={startDragTouch}
             onDoubleClick={() => resizable && !isClosing && onToggleMaximize()}
-            className={`relative h-[28px] shrink-0 flex items-center px-3 cursor-default ${
+            className={`relative h-[28px] shrink-0 flex items-center px-3 cursor-default touch-none ${
               isActive ? 'mac-titlebar-active' : 'mac-titlebar-inactive'
             }`}
           >
@@ -624,13 +721,13 @@ export const WindowFrame: React.FC<WindowFrameProps> = ({
       {/* Resize Handles */}
       {resizable && !win.maximized && (
         <>
-          <div onMouseDown={startResize('e')} className="absolute top-2 bottom-2 right-0 w-1.5 cursor-ew-resize" />
-          <div onMouseDown={startResize('w')} className="absolute top-2 bottom-2 left-0 w-1.5 cursor-ew-resize" />
-          <div onMouseDown={startResize('s')} className="absolute left-2 right-2 bottom-0 h-1.5 cursor-ns-resize" />
-          <div onMouseDown={startResize('se')} className="absolute bottom-0 right-0 w-3 h-3 cursor-nwse-resize" />
-          <div onMouseDown={startResize('sw')} className="absolute bottom-0 left-0 w-3 h-3 cursor-nesw-resize" />
-          <div onMouseDown={startResize('ne')} className="absolute top-0 right-0 w-3 h-3 cursor-nesw-resize" />
-          <div onMouseDown={startResize('nw')} className="absolute top-0 left-0 w-3 h-3 cursor-nwse-resize" />
+          <div onMouseDown={startResize('e')} onTouchStart={startResizeTouch('e')} className="absolute top-2 bottom-2 right-0 w-3 cursor-ew-resize touch-none" />
+          <div onMouseDown={startResize('w')} onTouchStart={startResizeTouch('w')} className="absolute top-2 bottom-2 left-0 w-3 cursor-ew-resize touch-none" />
+          <div onMouseDown={startResize('s')} onTouchStart={startResizeTouch('s')} className="absolute left-2 right-2 bottom-0 h-3 cursor-ns-resize touch-none" />
+          <div onMouseDown={startResize('se')} onTouchStart={startResizeTouch('se')} className="absolute bottom-0 right-0 w-5 h-5 cursor-nwse-resize touch-none" />
+          <div onMouseDown={startResize('sw')} onTouchStart={startResizeTouch('sw')} className="absolute bottom-0 left-0 w-5 h-5 cursor-nesw-resize touch-none" />
+          <div onMouseDown={startResize('ne')} onTouchStart={startResizeTouch('ne')} className="absolute top-0 right-0 w-5 h-5 cursor-nesw-resize touch-none" />
+          <div onMouseDown={startResize('nw')} onTouchStart={startResizeTouch('nw')} className="absolute top-0 left-0 w-5 h-5 cursor-nwse-resize touch-none" />
         </>
       )}
     </div>

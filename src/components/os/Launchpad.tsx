@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Plus, Search } from 'lucide-react';
 import { AppId } from '../../types/os';
-import { APPS } from '../../data/initialData';
+import { APPS, MAX_DOCK_APPS } from '../../data/initialData';
 import { AppIcon } from '../icons/CatalinaIcons';
 import { getAppName, I18N, LangCode } from '../../utils/i18n';
 import { ContextMenuItem } from './DesktopContextMenu';
@@ -11,6 +11,7 @@ interface LaunchpadProps {
   open: boolean;
   lang: LangCode;
   dockApps: AppId[];
+  dockStyle?: 'docked' | 'floating';
   onClose: () => void;
   onOpenApp: (appId: AppId) => void;
   onAddToDock: (appId: AppId, insertIndex?: number) => void;
@@ -22,6 +23,7 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
   open,
   lang,
   dockApps,
+  dockStyle = 'docked',
   onClose,
   onOpenApp,
   onAddToDock,
@@ -159,6 +161,7 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
             }
         : {
             label: t.addToDock,
+            disabled: dockApps.length >= MAX_DOCK_APPS,
             action: () => onAddToDock(appId),
           },
     ]);
@@ -227,26 +230,31 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
               </button>
 
               {/* Quick hover toggle to add/remove from Dock without launching */}
-              {app.id !== 'finder' && !dragState && (
-                <button
-                  type="button"
-                  title={inDock ? t.removeFromDock : t.addToDock}
-                  aria-label={inDock ? t.removeFromDock : t.addToDock}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (inDock) onRemoveFromDock(app.id);
-                    else onAddToDock(app.id);
-                  }}
-                  className={`absolute -top-1.5 right-0 w-5 h-5 rounded-full flex items-center justify-center border shadow-md transition-all cursor-default opacity-0 group-hover:opacity-100 ${
-                    inDock
-                      ? 'bg-[var(--mac-accent)] text-white border-white/60 hover:bg-red-500'
-                      : 'bg-neutral-900/80 text-white border-white/40 hover:bg-[var(--mac-accent)]'
-                  }`}
-                >
-                  {inDock ? <Check className="w-3 h-3" strokeWidth={2.8} /> : <Plus className="w-3 h-3" strokeWidth={2.6} />}
-                </button>
-              )}
+              {app.id !== 'finder' && !dragState && (() => {
+                const dockFull = !inDock && dockApps.length >= MAX_DOCK_APPS;
+                return (
+                  <button
+                    type="button"
+                    title={inDock ? t.removeFromDock : dockFull ? t.dockFullToast(MAX_DOCK_APPS) : t.addToDock}
+                    aria-label={inDock ? t.removeFromDock : dockFull ? t.dockFullToast(MAX_DOCK_APPS) : t.addToDock}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (inDock) onRemoveFromDock(app.id);
+                      else onAddToDock(app.id);
+                    }}
+                    className={`absolute -top-1.5 right-0 w-5 h-5 rounded-full flex items-center justify-center border shadow-md transition-all cursor-default opacity-0 group-hover:opacity-100 ${
+                      inDock
+                        ? 'bg-[var(--mac-accent)] text-white border-white/60 hover:bg-red-500'
+                        : dockFull
+                        ? 'bg-neutral-900/60 text-white/45 border-white/20'
+                        : 'bg-neutral-900/80 text-white border-white/40 hover:bg-[var(--mac-accent)]'
+                    }`}
+                  >
+                    {inDock ? <Check className="w-3 h-3" strokeWidth={2.8} /> : <Plus className="w-3 h-3" strokeWidth={2.6} />}
+                  </button>
+                );
+              })()}
             </div>
           );
         })}
@@ -269,7 +277,11 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
           </div>
           <div
             data-launchpad-dock-bar="true"
-            className={`mac-dock flex items-end gap-1.5 px-2.5 pt-1.5 pb-1.5 rounded-t-[8px] transition-all ${
+            className={`flex items-end gap-1.5 px-2.5 pt-1.5 pb-1.5 transition-all ${
+              dockStyle === 'floating'
+                ? 'mac-dock-floating rounded-[16px] mb-1.5'
+                : 'mac-dock rounded-t-[8px]'
+            } ${
               dragState.overDockBar ? 'ring-2 ring-[var(--mac-accent)] scale-[1.03]' : 'opacity-90'
             }`}
           >
@@ -284,7 +296,7 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
                 <AppIcon appId={id} size={40} />
               </div>
             ))}
-            {dragState.overDockBar && !dockApps.includes(dragState.appId) && (
+            {dragState.overDockBar && !dockApps.includes(dragState.appId) && dockApps.length < MAX_DOCK_APPS && (
               <div className="w-10 h-10 rounded-lg border-2 border-dashed border-[var(--mac-accent)] bg-[var(--mac-accent)]/20 flex items-center justify-center">
                 <Plus className="w-4 h-4 text-white" />
               </div>

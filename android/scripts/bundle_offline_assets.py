@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Bundles all offline web, font, and ONLYOFFICE assets into android/app/src/main/assets/web/
-without modifying any file in the web version.
+without modifying any file in the web version. Cleans stale hashed bundles on every run.
 """
 import concurrent.futures
 import os
@@ -20,8 +20,8 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
 
 
 def fetch_bytes(url: str) -> bytes:
-    last_err: Exception | None = None
-    for attempt in range(3):
+    last_err = None
+    for _ in range(3):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=60) as resp:
@@ -36,15 +36,52 @@ def copy_dist() -> None:
     if not os.path.isdir(DIST_DIR):
         raise SystemExit(f"dist/ directory missing at {DIST_DIR}. Run npm run build first.")
     os.makedirs(WEB_OUT, exist_ok=True)
-    # Copy dist/ into WEB_OUT while preserving cached offline fonts/ and office/v9.3.0.24-1/
+
+    # Remove stale hashed bundles in assets/ before syncing fresh dist/assets/
+    dist_assets_dir = os.path.join(DIST_DIR, "assets")
+    out_assets_dir = os.path.join(WEB_OUT, "assets")
+    if os.path.isdir(out_assets_dir):
+        keep_entries = set(os.listdir(dist_assets_dir)) if os.path.isdir(dist_assets_dir) else set()
+        for entry in list(os.listdir(out_assets_dir)):
+            if entry not in keep_entries and (
+                re.match(r"^index-[A-Za-z0-9_-]+\.(?:js|css)$", entry)
+                or entry.endswith(".map")
+            ):
+                stale_path = os.path.join(out_assets_dir, entry)
+                if os.path.isdir(stale_path):
+                    shutil.rmtree(stale_path)
+                else:
+                    os.remove(stale_path)
+
+    embedded_apps = {"kubeezcut", "soundscaper", "minipaint"}
     for entry in os.listdir(DIST_DIR):
         src = os.path.join(DIST_DIR, entry)
         dst = os.path.join(WEB_OUT, entry)
         if os.path.isdir(src):
-            shutil.copytree(src, dst, dirs_exist_ok=True)
+            if entry in embedded_apps:
+                if os.path.isdir(dst):
+                    shutil.rmtree(dst)
+                shutil.copytree(src, dst)
+            else:
+                shutil.copytree(src, dst, dirs_exist_ok=True)
         else:
             shutil.copy2(src, dst)
-    print(f"[1/4] Synced dist/ -> {WEB_OUT}")
+
+    kc_idx = os.path.join(WEB_OUT, "kubeezcut", "index.html")
+    if os.path.isfile(kc_idx):
+        with open(kc_idx, "r", encoding="utf-8") as f:
+            kc_html = f.read()
+        kc_cleaned = re.sub(
+            r'<link[^>]+href="https://fonts\.(?:googleapis|gstatic)\.com[^"]*"[^>]*/?>\s*',
+            "",
+            kc_html,
+            flags=re.IGNORECASE,
+        )
+        if kc_cleaned != kc_html:
+            with open(kc_idx, "w", encoding="utf-8") as f:
+                f.write(kc_cleaned)
+
+    print(f"[1/4] Synced clean dist/ -> {WEB_OUT}")
 
 
 def bundle_google_fonts() -> None:
@@ -78,12 +115,12 @@ def bundle_google_fonts() -> None:
                 f.write(local_css)
             print(f"[2/4] Bundled {len(url_to_local)} offline font files -> {fonts_dir}")
         except Exception as e:
-            print(f"[2/4] Font bundling note ({e}); using existing font assets.")
+            print(f"[2/4] Font bundling note ({e}); keeping existing font assets.")
             if not os.path.isfile(local_css_path):
                 with open(local_css_path, "w", encoding="utf-8") as f:
                     f.write("/* offline fallback */\n")
 
-    # Patch ONLY Android's copy of index.html for 100% offline fonts & strict no-zoom viewport
+    # Patch ONLY Android's copy of index.html for offline fonts and strict no-zoom viewport
     idx_path = os.path.join(WEB_OUT, "index.html")
     with open(idx_path, "r", encoding="utf-8") as f:
         html = f.read()
@@ -110,7 +147,7 @@ def bundle_google_fonts() -> None:
         f.write(html)
 
 
-def download_office_file(rel_path: str) -> tuple[str, int, str | None]:
+def download_office_file(rel_path: str):
     rel_clean = rel_path.lstrip("/").split("#")[0].split("?")[0]
     rel_norm = posixpath.normpath(rel_clean)
     if rel_norm.startswith("..") or not rel_norm or rel_norm == ".":
@@ -163,24 +200,29 @@ def bundle_office_cdn() -> None:
             *extra,
         ])
 
-    # Default fonts commonly used across blank DOCX/XLSX/PPTX documents
     for fid in ["000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "068", "073", "076"]:
         core_files.append(f"fonts/{fid}")
 
-    print(f"[3/4] Downloading {len(core_files)} core ONLYOFFICE runtime bundles...")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-        for rel, size, err in ex.map(download_office_file, core_files):
-            if err:
-                print(f"  WARN core {rel}: {err}")
+    missing_core = [
+        rel for rel in core_files
+        if not (os.path.isfile(os.path.join(OFFICE_CDN_OUT, rel)) and os.path.getsize(os.path.join(OFFICE_CDN_OUT, rel)) > 0)
+    ]
+    if not missing_core:
+        print(f"[3/4] Reusing all {len(core_files)} cached core ONLYOFFICE runtime bundles")
+    else:
+        print(f"[3/4] Downloading {len(missing_core)} core ONLYOFFICE runtime bundles...")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            for rel, _size, err in ex.map(download_office_file, missing_core):
+                if err:
+                    print(f"  WARN core {rel}: {err}")
 
-    # Parse CSS files and download every referenced image/cursor/font url(...)
     css_paths = [
         "web-apps/apps/documenteditor/main/resources/css/app.css",
         "web-apps/apps/spreadsheeteditor/main/resources/css/app.css",
         "web-apps/apps/presentationeditor/main/resources/css/app.css",
         "sdkjs/cell/css/main.css",
     ]
-    extra_urls: set[str] = set()
+    extra_urls = set()
     for css_rel in css_paths:
         local_css = os.path.join(OFFICE_CDN_OUT, css_rel)
         if not os.path.isfile(local_css):
@@ -198,7 +240,6 @@ def bundle_office_cdn() -> None:
             if not resolved.startswith(".."):
                 extra_urls.add(resolved)
 
-    # Also grab cursor SVGs listed in svg.json if any
     svg_json_path = os.path.join(OFFICE_CDN_OUT, "sdkjs/common/Images/cursors/svg.json")
     if os.path.isfile(svg_json_path):
         with open(svg_json_path, "r", encoding="utf-8", errors="ignore") as f:
@@ -208,14 +249,21 @@ def bundle_office_cdn() -> None:
             if not resolved.startswith(".."):
                 extra_urls.add(resolved)
 
-    print(f"[4/4] Downloading {len(extra_urls)} ONLYOFFICE UI/icon/cursor assets...")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-        errs = 0
-        for rel, size, err in ex.map(download_office_file, sorted(extra_urls)):
-            if err:
-                errs += 1
-        if errs:
-            print(f"  Completed with {errs} optional asset misses (non-fatal)")
+    missing_extra = sorted(
+        rel for rel in extra_urls
+        if not (os.path.isfile(os.path.join(OFFICE_CDN_OUT, rel)) and os.path.getsize(os.path.join(OFFICE_CDN_OUT, rel)) > 0)
+    )
+    if not missing_extra:
+        print(f"[4/4] Reusing all {len(extra_urls)} cached ONLYOFFICE UI/icon/cursor assets")
+    else:
+        print(f"[4/4] Downloading {len(missing_extra)} ONLYOFFICE UI/icon/cursor assets...")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            errs = 0
+            for _rel, _size, err in ex.map(download_office_file, missing_extra):
+                if err:
+                    errs += 1
+            if errs:
+                print(f"  Completed with {errs} optional asset misses (non-fatal)")
 
 
 if __name__ == "__main__":

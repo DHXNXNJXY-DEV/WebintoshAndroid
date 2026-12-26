@@ -17,6 +17,7 @@ import musicSvg from '../../assets/icons/apps/music.svg';
 import facetimeSvg from '../../assets/icons/apps/facetime.svg';
 import photosSvg from '../../assets/icons/apps/photos.svg';
 import audacitySvg from '../../assets/icons/apps/audacity.svg';
+import kubeezcutPng from '../../assets/icons/apps/kubeezcut.png';
 import settingsSvg from '../../assets/icons/apps/settings.svg';
 
 import folderSvg from '../../assets/icons/places/folder.svg';
@@ -194,6 +195,10 @@ export const AudacityIcon: React.FC<IconProps> = ({ size = 48, className = '' })
   <ImgIcon src={audacitySvg} size={size} className={className} />
 );
 
+export const KubeezCutIcon: React.FC<IconProps> = ({ size = 48, className = '' }) => (
+  <ImgIcon src={kubeezcutPng} size={size} className={className} />
+);
+
 export const AppIcon: React.FC<{ appId: AppId; size?: number }> = ({ appId, size = 48 }) => {
   switch (appId) {
     case 'finder': return <FinderIcon size={size} />;
@@ -214,6 +219,7 @@ export const AppIcon: React.FC<{ appId: AppId; size?: number }> = ({ appId, size
     case 'facetime': return <FaceTimeIcon size={size} />;
     case 'photos': return <PhotosIcon size={size} />;
     case 'audacity': return <AudacityIcon size={size} />;
+    case 'kubeezcut': return <KubeezCutIcon size={size} />;
     case 'settings': return <SystemPrefsIcon size={size} />;
     default: return <FolderIcon size={size} />;
   }

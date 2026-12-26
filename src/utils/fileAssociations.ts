@@ -123,6 +123,8 @@ export function doesAppSupportFile(
       return isAudioFile(file);
     case 'audacity':
       return isAudioFile(file);
+    case 'kubeezcut':
+      return isVideoFile(file) || isAudioFile(file);
     case 'photos':
       return isImageFile(file) || isVideoFile(file);
     case 'word':
@@ -161,6 +163,7 @@ export function getOpenWithApps(file: Pick<FileItem, 'name' | 'kind' | 'mimeType
   if (isVideoFile(file)) {
     return [
       { appId: 'vlc', isDefault: true },
+      { appId: 'kubeezcut', isDefault: false },
       { appId: 'photos', isDefault: false },
       { appId: 'music', isDefault: false },
     ];
@@ -237,6 +240,7 @@ export const ALL_OPEN_WITH_CANDIDATES: AppId[] = [
   'vlc',
   'music',
   'audacity',
+  'kubeezcut',
   'word',
   'excel',
   'powerpoint',

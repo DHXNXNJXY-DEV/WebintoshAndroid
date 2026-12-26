@@ -998,6 +998,48 @@ export const SystemPreferencesApp: React.FC<SystemPreferencesAppProps> = ({
                 label={t.autoHideDock}
               />
 
+              <div className="pt-2 border-t border-black/10 dark:border-white/10 space-y-2.5">
+                <div className="text-[12.5px] font-medium">{t.dockStyleLabel}</div>
+                <div className="grid grid-cols-2 gap-3">
+                  {(
+                    [
+                      { id: 'docked', label: t.dockStyleDocked },
+                      { id: 'floating', label: t.dockStyleFloating },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (settings.dockStyle || 'docked') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ dockStyle: opt.id })}
+                        className={`flex flex-col items-center gap-2 p-2.5 rounded-[10px] border transition-all cursor-default ${
+                          active
+                            ? 'border-[var(--mac-accent)] bg-[var(--mac-accent)]/10 ring-1 ring-[var(--mac-accent)]/40'
+                            : 'border-black/12 dark:border-white/12 bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <div className="w-full h-12 rounded-[6px] bg-gradient-to-br from-sky-500/35 via-indigo-500/30 to-slate-800/50 relative overflow-hidden flex items-end justify-center border border-black/10 dark:border-white/10">
+                          <div
+                            className={`flex items-center gap-1 px-2 py-1 border ${
+                              opt.id === 'floating'
+                                ? 'mb-1.5 rounded-[7px] bg-white/45 dark:bg-neutral-900/50 backdrop-blur-md border-white/55 dark:border-white/25 shadow-md'
+                                : 'rounded-t-[4px] bg-white/90 dark:bg-neutral-900/90 border-black/15 dark:border-white/20 border-b-0'
+                            }`}
+                          >
+                            <span className="w-2.5 h-2.5 rounded-[2.5px] bg-sky-500" />
+                            <span className="w-2.5 h-2.5 rounded-[2.5px] bg-emerald-500" />
+                            <span className="w-2.5 h-2.5 rounded-[2.5px] bg-amber-500" />
+                            <span className="w-2.5 h-2.5 rounded-[2.5px] bg-indigo-500" />
+                          </div>
+                        </div>
+                        <span className="text-[12px] font-medium">{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="pt-2 border-t border-black/10 dark:border-white/10 flex items-center justify-between gap-3">
                 <span className="text-[11.5px] text-neutral-500 dark:text-neutral-400">
                   {ja
