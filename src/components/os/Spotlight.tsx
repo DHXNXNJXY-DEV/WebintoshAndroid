@@ -4,6 +4,7 @@ import { AppId, FileItem } from '../../types/os';
 import { APPS } from '../../data/initialData';
 import { AppIcon } from '../icons/CatalinaIcons';
 import { getAppName, getFolderLabel, I18N, LangCode } from '../../utils/i18n';
+import { AndroidInstalledApp, getAndroidLauncherBridge } from '../../utils/androidBridge';
 
 interface SpotlightProps {
   open: boolean;
@@ -18,9 +19,10 @@ interface SearchHit {
   id: string;
   label: string;
   subtitle: string;
-  kind: 'app' | 'file' | 'calc';
+  kind: 'app' | 'file' | 'calc' | 'android-app';
   appId?: AppId;
   file?: FileItem;
+  androidApp?: AndroidInstalledApp;
 }
 
 function tryEvalMath(expr: string): string | null {
@@ -46,9 +48,11 @@ export const Spotlight: React.FC<SpotlightProps> = ({
   onOpenFile,
 }) => {
   const t = I18N[lang];
+  const androidLauncher = useMemo(() => getAndroidLauncherBridge(), []);
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [mounted, setMounted] = useState(open);
+  const [androidApps, setAndroidApps] = useState<AndroidInstalledApp[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -56,14 +60,22 @@ export const Spotlight: React.FC<SpotlightProps> = ({
       setMounted(true);
       setQuery('');
       setSelectedIdx(0);
-      const t = window.setTimeout(() => inputRef.current?.focus(), 20);
-      return () => window.clearTimeout(t);
+      if (androidLauncher) {
+        try {
+          const parsed = JSON.parse(androidLauncher.getInstalledAppsJson()) as AndroidInstalledApp[];
+          setAndroidApps(Array.isArray(parsed) ? parsed : []);
+        } catch {
+          setAndroidApps([]);
+        }
+      }
+      const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+      return () => window.clearTimeout(timer);
     }
     if (mounted) {
-      const t = window.setTimeout(() => setMounted(false), 170);
-      return () => window.clearTimeout(t);
+      const timer = window.setTimeout(() => setMounted(false), 170);
+      return () => window.clearTimeout(timer);
     }
-  }, [open, mounted]);
+  }, [open, mounted, androidLauncher]);
 
   const results = useMemo<SearchHit[]>(() => {
     const q = query.trim().toLowerCase();
@@ -101,6 +113,24 @@ export const Spotlight: React.FC<SpotlightProps> = ({
       })
     );
 
+    if (androidLauncher) {
+      androidApps
+        .filter(
+          (a) =>
+            a.label.toLowerCase().includes(q) || a.packageName.toLowerCase().includes(q)
+        )
+        .slice(0, 6)
+        .forEach((a) =>
+          hits.push({
+            id: `android-app-${a.packageName}`,
+            label: a.label,
+            subtitle: lang === 'ja' ? 'Androidアプリ' : 'Android App',
+            kind: 'android-app',
+            androidApp: a,
+          })
+        );
+    }
+
     files
       .filter((f) => f.parentId !== 'trash' && f.name.toLowerCase().includes(q))
       .slice(0, 6)
@@ -115,7 +145,7 @@ export const Spotlight: React.FC<SpotlightProps> = ({
       );
 
     return hits.slice(0, 10);
-  }, [query, files, lang, t.application, t.file]);
+  }, [query, files, lang, t.application, t.file, androidLauncher, androidApps]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -125,8 +155,13 @@ export const Spotlight: React.FC<SpotlightProps> = ({
 
   const activate = (hit: SearchHit | undefined) => {
     if (!hit) return;
-    if (hit.kind === 'file' && hit.file) onOpenFile(hit.file);
-    else if (hit.appId) onOpenApp(hit.appId);
+    if (hit.kind === 'android-app' && hit.androidApp && androidLauncher) {
+      androidLauncher.launchApp(hit.androidApp.packageName);
+    } else if (hit.kind === 'file' && hit.file) {
+      onOpenFile(hit.file);
+    } else if (hit.appId) {
+      onOpenApp(hit.appId);
+    }
     onClose();
   };
 
@@ -180,7 +215,13 @@ export const Spotlight: React.FC<SpotlightProps> = ({
                 }`}
               >
                 <div className="w-7 h-7 flex items-center justify-center shrink-0">
-                  {hit.kind === 'file' ? (
+                  {hit.kind === 'android-app' && hit.androidApp?.icon ? (
+                    <img
+                      src={hit.androidApp.icon}
+                      alt={hit.label}
+                      className="w-[26px] h-[26px] rounded-[6px] object-cover"
+                    />
+                  ) : hit.kind === 'file' ? (
                     hit.file?.kind === 'folder' ? <Folder className="w-5 h-5" /> : <FileText className="w-5 h-5" />
                   ) : hit.appId ? (
                     <AppIcon appId={hit.appId} size={26} />

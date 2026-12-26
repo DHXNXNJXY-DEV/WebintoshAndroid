@@ -2,6 +2,9 @@ import './index.css';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { initTouchContextMenu } from './utils/touchContextMenu';
+
+initTouchContextMenu();
 
 interface ErrorBoundaryState {
   error: Error | null;

@@ -59,6 +59,7 @@ const SubmenuPanel: React.FC<SubmenuPanelProps> = ({ items, parentRect, onCloseA
       ref={subRef}
       role="menu"
       onMouseDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
       className={`mac-popover fixed z-[995] min-w-[208px] max-w-[270px] rounded-[7px] p-1 text-[13px] leading-[18px] text-neutral-900 dark:text-neutral-100 select-none transition-opacity duration-75 ${
         coords.ready ? 'opacity-100' : 'opacity-0'
       }`}
@@ -148,6 +149,14 @@ export const DesktopContextMenu: React.FC<DesktopContextMenuProps> = ({ x, y, it
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onCloseRef.current();
     };
+    const initialWidth = window.innerWidth;
+    const onResize = () => {
+      const ae = document.activeElement as HTMLElement | null;
+      const isEditable =
+        ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable);
+      if (isEditable && Math.abs(window.innerWidth - initialWidth) < 4) return;
+      onCloseRef.current();
+    };
     const onWindowChange = () => onCloseRef.current();
 
     // Capture phase ensures closing even when WindowFrame or apps call stopPropagation()
@@ -155,7 +164,7 @@ export const DesktopContextMenu: React.FC<DesktopContextMenuProps> = ({ x, y, it
     window.addEventListener('touchstart', handleOutside, true);
     window.addEventListener('wheel', handleOutside, { capture: true, passive: true });
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('resize', onWindowChange);
+    window.addEventListener('resize', onResize);
     window.addEventListener('blur', onWindowChange);
     return () => {
       if (subCloseTimerRef.current) window.clearTimeout(subCloseTimerRef.current);
@@ -163,7 +172,7 @@ export const DesktopContextMenu: React.FC<DesktopContextMenuProps> = ({ x, y, it
       window.removeEventListener('touchstart', handleOutside, true);
       window.removeEventListener('wheel', handleOutside, true);
       window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('resize', onWindowChange);
+      window.removeEventListener('resize', onResize);
       window.removeEventListener('blur', onWindowChange);
     };
   }, []);
@@ -196,7 +205,7 @@ export const DesktopContextMenu: React.FC<DesktopContextMenuProps> = ({ x, y, it
   };
 
   return (
-    <div ref={ref} onMouseDown={(e) => e.stopPropagation()}>
+    <div ref={ref} onMouseDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()}>
       <div
         ref={menuRef}
         role="menu"

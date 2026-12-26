@@ -18,11 +18,13 @@ interface MiniPaintWindow extends Window {
   };
   DocumentFile?: {
     get_file?: () => { name?: string } | null;
+    has_unsaved_changes?: () => boolean;
   };
   State?: {
     undo?: () => void;
     redo?: () => void;
-    action_data?: () => { undo_levels?: unknown[] };
+    can_undo?: () => boolean;
+    action_history?: unknown[];
   };
 }
 
@@ -145,7 +147,7 @@ export const PhotoshopApp: React.FC<PhotoshopAppProps> = ({
         return;
       }
 
-      const dataUrl = isPsd ? URL.createObjectURL(blob) : await blobToDataUrl(blob);
+      const dataUrl = await blobToDataUrl(blob);
       const sizeText = `${Math.max(1, Math.round(blob.size / 1024))} KB`;
 
       if (!forceNew && openedFileIdRef.current && onUpdateFile) {
@@ -282,15 +284,25 @@ export const PhotoshopApp: React.FC<PhotoshopAppProps> = ({
   const openComputerRef = useRef(handleOpenFromComputer);
   openComputerRef.current = handleOpenFromComputer;
 
+  const attachInFlightRef = useRef(false);
+  const attachAttachedRef = useRef(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+
   const handleIframeLoad = useCallback(() => {
+    if (attachInFlightRef.current || attachAttachedRef.current) return;
+    attachInFlightRef.current = true;
+    setLoadFailed(false);
     let attempts = 0;
     const attach = async () => {
       const miniWin = getMiniWindow();
       const api = miniWin?.miniPaint;
       if (!api || !miniWin) {
-        if (attempts < 40) {
+        if (attempts < 200) {
           attempts += 1;
           window.setTimeout(attach, 50);
+        } else {
+          attachInFlightRef.current = false;
+          setLoadFailed(true);
         }
         return;
       }
@@ -322,6 +334,8 @@ export const PhotoshopApp: React.FC<PhotoshopAppProps> = ({
       if (computerBtn) computerBtn.onclick = () => openComputerRef.current();
       if (saveBtn) saveBtn.onclick = () => void saveRef.current();
 
+      attachAttachedRef.current = true;
+      attachInFlightRef.current = false;
       setReady(true);
 
       if (pendingFileRef.current) {
@@ -332,6 +346,14 @@ export const PhotoshopApp: React.FC<PhotoshopAppProps> = ({
     };
     void attach();
   }, [getMiniWindow, openFinderFile]);
+
+  useEffect(() => {
+    if (ready) return;
+    const win = getMiniWindow();
+    if (win?.document?.readyState === 'complete' && win.miniPaint) {
+      handleIframeLoad();
+    }
+  }, [getMiniWindow, handleIframeLoad, ready]);
 
   // Open requested Finder file when launched or dispatched via Dock/Finder
   useEffect(() => {
@@ -348,14 +370,17 @@ export const PhotoshopApp: React.FC<PhotoshopAppProps> = ({
     }
   }, [files, openFileId, openFileSeq, openFinderFile, ready]);
 
-  // Poll miniPaint undo stack lightly so Close Without Saving prompts only when edits exist
+  // Poll miniPaint undo/document state lightly so Close Without Saving prompts only when edits exist
   useEffect(() => {
     if (!ready) return;
     const id = window.setInterval(() => {
       try {
         const win = getMiniWindow();
-        const levels = win?.State?.action_data?.()?.undo_levels;
-        if (Array.isArray(levels) && levels.length > 0) {
+        const hasHistory =
+          Boolean(win?.State?.can_undo?.()) ||
+          (Array.isArray(win?.State?.action_history) && win.State.action_history.length > 0);
+        const hasUnsaved = win?.DocumentFile?.has_unsaved_changes?.();
+        if (hasHistory && hasUnsaved !== false) {
           setIsDirty(true);
         }
       } catch {
@@ -478,8 +503,24 @@ export const PhotoshopApp: React.FC<PhotoshopAppProps> = ({
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#232529] text-neutral-300 gap-2.5">
           <PhotoshopIcon size={44} className="shadow-lg" />
           <div className="text-[12.5px] font-medium text-neutral-200">
-            Starting Adobe Photoshop…
+            {loadFailed ? 'Adobe Photoshop could not initialize.' : 'Starting Adobe Photoshop…'}
           </div>
+          {loadFailed && (
+            <button
+              type="button"
+              onClick={() => {
+                attachInFlightRef.current = false;
+                attachAttachedRef.current = false;
+                setLoadFailed(false);
+                if (iframeRef.current) {
+                  iframeRef.current.src = '/minipaint/index.html';
+                }
+              }}
+              className="px-3 py-1 rounded bg-[#0066cc] text-white text-[12px] font-medium hover:bg-[#0b76e0]"
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
 

@@ -1,5 +1,6 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Film, Music } from 'lucide-react';
+import { getAndroidFileBridge, isAndroidApp } from './utils/androidBridge';
 import {
   AccentColor,
   AppId,
@@ -217,6 +218,12 @@ export default function App() {
     const list = Array.isArray(rawFiles) ? (rawFiles as FileItem[]) : INITIAL_FILES;
     return list.filter((f) => f && f.id !== 'f-dl-1' && f.id !== 'f-pic-1');
   });
+  const [androidActiveFiles, setAndroidActiveFiles] = useState<FileItem[]>([]);
+  const allFiles = useMemo(() => {
+    if (androidActiveFiles.length === 0) return files;
+    const seen = new Set(files.map((f) => f.id));
+    return [...files, ...androidActiveFiles.filter((f) => !seen.has(f.id))];
+  }, [files, androidActiveFiles]);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() => {
     const rawBookmarks = loadState<unknown>('catalina_v2_bookmarks', INITIAL_BOOKMARKS);
     return Array.isArray(rawBookmarks) ? (rawBookmarks as BookmarkItem[]) : INITIAL_BOOKMARKS;
@@ -225,6 +232,10 @@ export default function App() {
 
   const [windows, setWindows] = useState<WindowState[]>([]);
   const [activeWinId, setActiveWinId] = useState<string | null>(null);
+  const stableViewportRef = useRef<{ landH: number; portH: number }>({
+    landH: typeof window !== 'undefined' ? window.innerHeight : STAGE_HEIGHT,
+    portH: typeof window !== 'undefined' ? window.innerHeight : STAGE_HEIGHT,
+  });
   const [stageScale, setStageScale] = useState<number>(() => {
     if (typeof window === 'undefined') return 1;
     const s = Math.min((window.innerWidth - 4) / STAGE_WIDTH, window.innerHeight / STAGE_HEIGHT);
@@ -234,20 +245,66 @@ export default function App() {
   });
 
   useEffect(() => {
+    const resetViewportScroll = () => {
+      if (window.scrollX !== 0 || window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+      if (document.documentElement.scrollTop !== 0) {
+        document.documentElement.scrollTop = 0;
+      }
+      if (document.body.scrollTop !== 0) {
+        document.body.scrollTop = 0;
+      }
+    };
+
     const updateScale = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
+      const isLandscape = vw >= vh;
+      const storedH = isLandscape ? stableViewportRef.current.landH : stableViewportRef.current.portH;
+
+      const ae = document.activeElement as HTMLElement | null;
+      const isEditableFocused = Boolean(
+        ae &&
+          (ae.tagName === 'INPUT' ||
+            ae.tagName === 'TEXTAREA' ||
+            ae.tagName === 'SELECT' ||
+            ae.isContentEditable)
+      );
+      const isCoarsePointer =
+        typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+
+      let effectiveH = vh;
+      if ((isAndroidApp() || isCoarsePointer) && isEditableFocused && storedH > vh && vh < storedH * 0.85) {
+        effectiveH = storedH;
+      } else {
+        if (isLandscape) stableViewportRef.current.landH = vh;
+        else stableViewportRef.current.portH = vh;
+      }
+
       // Reserve 4px total for the crisp 2px left and right borders on all devices (phone, PC, TV)
-      const s = Math.max(0.15, Math.min((vw - 4) / STAGE_WIDTH, vh / STAGE_HEIGHT));
+      const s = Math.max(0.15, Math.min((vw - 4) / STAGE_WIDTH, effectiveH / STAGE_HEIGHT));
       setViewportScale(s);
       setStageScale(s);
+      resetViewportScroll();
     };
+
+    const onFocusIn = () => {
+      resetViewportScroll();
+      window.setTimeout(resetViewportScroll, 60);
+      window.setTimeout(resetViewportScroll, 220);
+    };
+
     updateScale();
     window.addEventListener('resize', updateScale);
     window.addEventListener('orientationchange', updateScale);
+    window.addEventListener('scroll', resetViewportScroll, { passive: true });
+    window.addEventListener('focusin', onFocusIn, true);
     return () => {
       window.removeEventListener('resize', updateScale);
       window.removeEventListener('orientationchange', updateScale);
+      window.removeEventListener('scroll', resetViewportScroll);
+      window.removeEventListener('focusin', onFocusIn, true);
     };
   }, []);
   const zCounter = useRef(20);
@@ -750,6 +807,37 @@ export default function App() {
   }, []);
 
   const updateFile = useCallback((fileId: string, patch: Partial<FileItem>) => {
+    if (fileId.startsWith('android:')) {
+      setAndroidActiveFiles((prev) =>
+        prev.map((f) => {
+          if (f.id !== fileId) return f;
+          const fb = getAndroidFileBridge();
+          if (fb && f.androidPath) {
+            try {
+              if (patch.content !== undefined) {
+                fb.writeFileText(f.androidPath, patch.content);
+              }
+              const dataUrl =
+                typeof patch.imageSrc === 'string' && patch.imageSrc.startsWith('data:')
+                  ? patch.imageSrc
+                  : typeof patch.mediaUrl === 'string' && patch.mediaUrl.startsWith('data:')
+                  ? patch.mediaUrl
+                  : null;
+              if (dataUrl) {
+                const slash = f.androidPath.lastIndexOf('/');
+                const dirPath = slash > 0 ? f.androidPath.slice(0, slash) : f.androidPath;
+                const fileName = patch.name || f.name;
+                fb.saveBase64File(dirPath, fileName, dataUrl);
+              }
+            } catch {
+              // ignore android write failure
+            }
+          }
+          return { ...f, ...patch };
+        })
+      );
+      return;
+    }
     setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, ...patch } : f)));
   }, []);
 
@@ -1332,8 +1420,31 @@ export default function App() {
     [copyExternalFiles]
   );
 
+  const mirrorDataUrlToAndroid = useCallback(
+    (parentId: string, name: string, dataUrl: string) => {
+      if (!dataUrl || !dataUrl.startsWith('data:')) return;
+      const fb = getAndroidFileBridge();
+      if (!fb) return;
+      try {
+        if (!fb.hasStorageAccess()) return;
+        const roots = JSON.parse(fb.getRootsJson()) as Record<string, string>;
+        const targetDir =
+          parentId.startsWith('/')
+            ? parentId
+            : roots[parentId] || roots.downloads || roots.documents;
+        if (targetDir) {
+          fb.saveBase64File(targetDir, name, dataUrl);
+        }
+      } catch {
+        // ignore Android FS mirror error
+      }
+    },
+    []
+  );
+
   const savePdfFile = useCallback(
     (parentId: string, name: string, dataUrl: string, sizeBytes: number) => {
+      mirrorDataUrlToAndroid(parentId, name, dataUrl);
       setFiles((prev) => {
         const existing = prev.find((f) => f.parentId === parentId && f.name === name);
         if (existing) {
@@ -1359,11 +1470,12 @@ export default function App() {
         ];
       });
     },
-    []
+    [mirrorDataUrlToAndroid]
   );
 
   const saveAudioFile = useCallback(
     (parentId: string, name: string, dataUrl: string, sizeBytes: number) => {
+      mirrorDataUrlToAndroid(parentId, name, dataUrl);
       setFiles((prev) => {
         const existing = prev.find((f) => f.parentId === parentId && f.name === name);
         if (existing) {
@@ -1389,7 +1501,7 @@ export default function App() {
         ];
       });
     },
-    []
+    [mirrorDataUrlToAndroid]
   );
 
   const saveImageFile = useCallback(
@@ -1401,6 +1513,7 @@ export default function App() {
       mimeType = 'image/png',
       isPsd = false
     ) => {
+      mirrorDataUrlToAndroid(parentId, name, dataUrl);
       setFiles((prev) => {
         const existing = prev.find((f) => f.parentId === parentId && f.name === name);
         if (existing) {
@@ -1435,7 +1548,7 @@ export default function App() {
         ];
       });
     },
-    []
+    [mirrorDataUrlToAndroid]
   );
 
   const saveOfficeFile = useCallback(
@@ -1446,6 +1559,7 @@ export default function App() {
       sizeBytes: number,
       mimeType: string
     ): string => {
+      mirrorDataUrlToAndroid(parentId, name, dataUrl);
       const existing = files.find((f) => f.parentId === parentId && f.name === name);
       if (existing) {
         setFiles((prev) =>
@@ -1482,7 +1596,7 @@ export default function App() {
       ]);
       return newId;
     },
-    [files]
+    [files, mirrorDataUrlToAndroid]
   );
 
   const moveFile = useCallback(
@@ -1550,20 +1664,43 @@ export default function App() {
     showToast(t.trashEmptiedToast);
   }, [settings.volume, showToast, t.trashEmptiedToast]);
 
+  const prepareAndroidFile = useCallback((file: FileItem): FileItem => {
+    const androidPath = file.androidPath;
+    if (!androidPath) return file;
+    let next = file;
+    const fb = getAndroidFileBridge();
+    if (
+      fb &&
+      next.content === undefined &&
+      (next.kind === 'text' || next.kind === 'code' || /\.svg$/i.test(next.name)) &&
+      (next.sizeBytes ?? 0) <= 1_500_000
+    ) {
+      try {
+        const text = fb.readFileText(androidPath);
+        next = { ...next, content: text };
+      } catch {
+        // ignore read error
+      }
+    }
+    setAndroidActiveFiles((prev) => [next, ...prev.filter((x) => x.id !== next.id)].slice(0, 48));
+    return next;
+  }, []);
+
   const handleOpenFile = useCallback(
     (file: FileItem) => {
       if (file.kind === 'folder') {
         openApp('finder', { folder: file.id });
         return;
       }
-      const target = resolveDefaultApp(file);
+      const prepared = prepareAndroidFile(file);
+      const target = resolveDefaultApp(prepared);
       if (target) {
-        openApp(target, { fileId: file.id, seq: Date.now() });
+        openApp(target, { fileId: prepared.id, seq: Date.now() });
       } else {
-        setOpenWithState({ file, reason: 'unsuitable' });
+        setOpenWithState({ file: prepared, reason: 'unsuitable' });
       }
     },
-    [openApp, resolveDefaultApp]
+    [openApp, prepareAndroidFile, resolveDefaultApp]
   );
 
   const activeWin = windows.find((w) => w.id === activeWinId && !w.minimized && !w.closing) || null;
@@ -1580,12 +1717,16 @@ export default function App() {
     addMode: boolean,
     touchId?: number
   ) => {
-    setContextMenu(null);
-    setActiveWinId(null);
+    if (touchId === undefined) {
+      setContextMenu(null);
+      setActiveWinId(null);
+    }
     const baseSelection = addMode ? [...selectedDesktopIds] : [];
-    if (!addMode) setSelectedDesktopIds([]);
+    if (touchId === undefined && !addMode) setSelectedDesktopIds([]);
     const startPt = clientToStage(startClientX, startClientY);
-    setMarquee({ x1: startPt.x, y1: startPt.y, x2: startPt.x, y2: startPt.y });
+    if (touchId === undefined) {
+      setMarquee({ x1: startPt.x, y1: startPt.y, x2: startPt.x, y2: startPt.y });
+    }
 
     const computeMarqueeSelection = (x1: number, y1: number, x2: number, y2: number) => {
       const mLeft = Math.min(x1, x2);
@@ -1633,23 +1774,47 @@ export default function App() {
     if (touchId !== undefined) {
       let lastX = startClientX;
       let lastY = startClientY;
-      const onTouchMove = (ev: TouchEvent) => {
-        const t = Array.from(ev.touches).find((item) => item.identifier === touchId);
-        if (!t) return;
-        ev.preventDefault();
-        lastX = t.clientX;
-        lastY = t.clientY;
-        applyMove(lastX, lastY);
-      };
-      const onTouchEnd = () => {
-        applyEnd(lastX, lastY);
+      let activeDrag = false;
+      const cleanupTouch = () => {
         window.removeEventListener('touchmove', onTouchMove);
         window.removeEventListener('touchend', onTouchEnd);
         window.removeEventListener('touchcancel', onTouchEnd);
+        window.removeEventListener('contextmenu', onContextTriggered, true);
+      };
+      const onContextTriggered = () => {
+        cleanupTouch();
+        setMarquee(null);
+      };
+      const onTouchMove = (ev: TouchEvent) => {
+        const t = Array.from(ev.touches).find((item) => item.identifier === touchId);
+        if (!t) return;
+        lastX = t.clientX;
+        lastY = t.clientY;
+        if (!activeDrag) {
+          if (Math.hypot(lastX - startClientX, lastY - startClientY) < 7) return;
+          activeDrag = true;
+          setContextMenu(null);
+          setActiveWinId(null);
+          if (!addMode) setSelectedDesktopIds([]);
+        }
+        ev.preventDefault();
+        applyMove(lastX, lastY);
+      };
+      const onTouchEnd = () => {
+        cleanupTouch();
+        if (activeDrag) {
+          applyEnd(lastX, lastY);
+        } else {
+          setContextMenu(null);
+          setActiveWinId(null);
+          if (!addMode) setSelectedDesktopIds([]);
+          setMarquee(null);
+        }
       };
       window.addEventListener('touchmove', onTouchMove, { passive: false });
       window.addEventListener('touchend', onTouchEnd);
       window.addEventListener('touchcancel', onTouchEnd);
+      window.addEventListener('contextmenu', onContextTriggered, true);
       return;
     }
 
@@ -2165,7 +2330,11 @@ export default function App() {
             onEmptyTrash={emptyTrash}
             onOpenApp={openApp}
             onOpenFile={handleOpenFile}
-            onRequestOpenWith={(file, reason = 'choose') => setOpenWithState({ file, reason })}
+            onPrepareFile={prepareAndroidFile}
+            onRequestOpenWith={(file, reason = 'choose') => {
+              const prepared = prepareAndroidFile(file);
+              setOpenWithState({ file: prepared, reason });
+            }}
             onShowContextMenu={showContextMenuAt}
           />
         );
@@ -2173,7 +2342,7 @@ export default function App() {
         return (
           <SafariApp
             bookmarks={bookmarks}
-            files={files}
+            files={allFiles}
             liveDrafts={vsCodeLiveDrafts}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
@@ -2195,7 +2364,7 @@ export default function App() {
       case 'terminal':
         return (
           <TerminalApp
-            files={files}
+            files={allFiles}
             windows={windows}
             bootTime={bootTime}
             onCreateFolder={createFolder}
@@ -2210,7 +2379,7 @@ export default function App() {
         return (
           <SystemMonitorApp
             windows={windows}
-            files={files}
+            files={allFiles}
             bootTime={bootTime}
             onKillWindow={(winId) => closeWindow(winId, true)}
           />
@@ -2218,7 +2387,7 @@ export default function App() {
       case 'vscode':
         return (
           <VSCodeApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             onCreateFolder={createFolder}
@@ -2237,14 +2406,14 @@ export default function App() {
       case 'devtools':
         return (
           <DevToolsApp
-            files={files}
+            files={allFiles}
             onOpenFileInVSCode={(fileId) => openApp('vscode', { fileId, seq: Date.now() })}
           />
         );
       case 'word':
         return (
           <WordApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             onCreateFile={createFile}
@@ -2258,7 +2427,7 @@ export default function App() {
       case 'excel':
         return (
           <ExcelApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             onCreateFile={createFile}
@@ -2272,7 +2441,7 @@ export default function App() {
       case 'powerpoint':
         return (
           <PowerPointApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             onCreateFile={createFile}
@@ -2286,7 +2455,7 @@ export default function App() {
       case 'gimp':
         return (
           <GimpApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             onCreateFile={createFile}
@@ -2299,7 +2468,7 @@ export default function App() {
       case 'photoshop':
         return (
           <PhotoshopApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             onCreateFile={createFile}
@@ -2313,7 +2482,7 @@ export default function App() {
       case 'acrobat':
         return (
           <AdobeReaderApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             onCreateFile={createFile}
@@ -2326,7 +2495,7 @@ export default function App() {
       case 'vlc':
         return (
           <VlcApp
-            files={files}
+            files={allFiles}
             lang={lang}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
@@ -2337,7 +2506,7 @@ export default function App() {
       case 'music':
         return (
           <MusicApp
-            files={files}
+            files={allFiles}
             lang={lang}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
@@ -2359,7 +2528,7 @@ export default function App() {
       case 'photos':
         return (
           <PhotosApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             onUploadFile={uploadFile}
@@ -2372,7 +2541,7 @@ export default function App() {
       case 'audacity':
         return (
           <AudacityApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             volume={settings.volume}
@@ -2383,7 +2552,7 @@ export default function App() {
       case 'kubeezcut':
         return (
           <KubeezCutApp
-            files={files}
+            files={allFiles}
             openFileId={win.payload?.fileId as string | undefined}
             openFileSeq={win.payload?.seq as number | undefined}
             onShowToast={showToast}
@@ -2502,6 +2671,105 @@ export default function App() {
       // ignore invalid URL search params
     }
   }, [desktopVisible, openApp]);
+
+  // Android hardware Back & Launcher Home button bridges (only invoked in Android APK)
+  const androidOverlayRef = useRef({
+    contextMenu: false,
+    unsavedClosePrompt: false,
+    finderOpenReq: false,
+    openWithState: false,
+    aboutOpen: false,
+    forceQuitOpen: false,
+    spotlightOpen: false,
+    launchpadOpen: false,
+    missionControlOpen: false,
+    notifOpen: false,
+    siriOpen: false,
+    activeWinId: null as string | null,
+  });
+  androidOverlayRef.current = {
+    contextMenu: Boolean(contextMenu),
+    unsavedClosePrompt: Boolean(unsavedClosePrompt),
+    finderOpenReq: Boolean(finderOpenReq),
+    openWithState: Boolean(openWithState),
+    aboutOpen,
+    forceQuitOpen,
+    spotlightOpen,
+    launchpadOpen,
+    missionControlOpen,
+    notifOpen,
+    siriOpen,
+    activeWinId,
+  };
+
+  useEffect(() => {
+    if (!isAndroidApp()) return;
+    window.__onAndroidBackPressed = () => {
+      const s = androidOverlayRef.current;
+      if (s.contextMenu) {
+        setContextMenu(null);
+        return 'handled';
+      }
+      if (s.unsavedClosePrompt) {
+        setUnsavedClosePrompt(null);
+        return 'handled';
+      }
+      if (s.finderOpenReq) {
+        setFinderOpenReq(null);
+        return 'handled';
+      }
+      if (s.openWithState) {
+        setOpenWithState(null);
+        return 'handled';
+      }
+      if (s.forceQuitOpen) {
+        setForceQuitOpen(false);
+        return 'handled';
+      }
+      if (s.aboutOpen) {
+        setAboutOpen(false);
+        return 'handled';
+      }
+      if (s.spotlightOpen) {
+        setSpotlightOpen(false);
+        return 'handled';
+      }
+      if (s.launchpadOpen) {
+        setLaunchpadOpen(false);
+        return 'handled';
+      }
+      if (s.missionControlOpen) {
+        setMissionControlOpen(false);
+        return 'handled';
+      }
+      if (s.notifOpen) {
+        setNotifOpen(false);
+        return 'handled';
+      }
+      if (s.siriOpen) {
+        setSiriOpen(false);
+        return 'handled';
+      }
+      if (s.activeWinId) {
+        minimizeWindow(s.activeWinId);
+        return 'handled';
+      }
+      return '';
+    };
+    window.__onAndroidHomePressed = () => {
+      setContextMenu(null);
+      setSpotlightOpen(false);
+      setLaunchpadOpen(false);
+      setMissionControlOpen(false);
+      setForceQuitOpen(false);
+      setNotifOpen(false);
+      setSiriOpen(false);
+    };
+    return () => {
+      delete window.__onAndroidBackPressed;
+      delete window.__onAndroidHomePressed;
+    };
+  }, [minimizeWindow]);
 
   // Global keyboard shortcuts (placed after desktopFiles, desktopVisible, moveToTrash declarations)
   useEffect(() => {
@@ -3087,6 +3355,7 @@ export default function App() {
                       const dragIds = wasSelected ? selectedDesktopIds : [file.id];
                       if (!wasSelected) setSelectedDesktopIds([file.id]);
                       let moved = false;
+                      let cancelledByContext = false;
 
                       const findHoverDockTarget = (
                         cx: number,
@@ -3123,6 +3392,21 @@ export default function App() {
                         return null;
                       };
 
+                      const cleanupIconTouch = () => {
+                        window.removeEventListener('touchmove', onTouchMove);
+                        window.removeEventListener('touchend', onTouchEnd);
+                        window.removeEventListener('touchcancel', onTouchEnd);
+                        window.removeEventListener('contextmenu', onContextTriggered, true);
+                      };
+
+                      const onContextTriggered = () => {
+                        cancelledByContext = true;
+                        desktopIconTapRef.current = null;
+                        setDockDropPreview(null);
+                        setDragDesktopGroup(null);
+                        cleanupIconTouch();
+                      };
+
                       const onTouchMove = (ev: TouchEvent) => {
                         const t = Array.from(ev.touches).find((item) => item.identifier === touchId);
                         if (!t) return;
@@ -3131,7 +3415,7 @@ export default function App() {
                         const s = getViewportScale();
                         const dx = (lastClientX - startClientX) / s;
                         const dy = (lastClientY - startClientY) / s;
-                        if (!moved && Math.hypot(dx, dy) < 5) return;
+                        if (!moved && Math.hypot(dx, dy) < 6) return;
                         ev.preventDefault();
                         moved = true;
                         setSelectedDesktopIds(dragIds);
@@ -3146,10 +3430,12 @@ export default function App() {
                       };
 
                       const onTouchEnd = () => {
-                        window.removeEventListener('touchmove', onTouchMove);
-                        window.removeEventListener('touchend', onTouchEnd);
-                        window.removeEventListener('touchcancel', onTouchEnd);
+                        cleanupIconTouch();
                         setDockDropPreview(null);
+                        if (cancelledByContext) {
+                          setDragDesktopGroup(null);
+                          return;
+                        }
                         if (!moved) {
                           setDragDesktopGroup(null);
                           const now = Date.now();
@@ -3213,6 +3499,7 @@ export default function App() {
                       window.addEventListener('touchmove', onTouchMove, { passive: false });
                       window.addEventListener('touchend', onTouchEnd);
                       window.addEventListener('touchcancel', onTouchEnd);
+                      window.addEventListener('contextmenu', onContextTriggered, true);
                     }}
                     onDoubleClick={() => {
                       if (selectedDesktopIds.length > 1 && selectedDesktopIds.includes(file.id)) {
@@ -3667,7 +3954,7 @@ export default function App() {
         <Spotlight
           open={spotlightOpen}
           lang={lang}
-          files={files}
+          files={allFiles}
           onClose={() => setSpotlightOpen(false)}
           onOpenApp={openApp}
           onOpenFile={handleOpenFile}
@@ -3801,7 +4088,7 @@ export default function App() {
 
         <FinderOpenDialog
           request={finderOpenReq}
-          files={files}
+          files={allFiles}
           lang={lang}
           onClose={() => setFinderOpenReq(null)}
         />

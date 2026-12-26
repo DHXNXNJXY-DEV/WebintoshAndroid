@@ -65,6 +65,7 @@ export interface FileItem {
   mimeType?: string;
   originalParentId?: string;
   desktopPos?: { x: number; y: number };
+  androidPath?: string;
 }
 
 export interface BookmarkItem {

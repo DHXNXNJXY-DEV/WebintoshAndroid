@@ -52,8 +52,15 @@
 	}
 	</script>
 	
-	<script src="dist/bundle.js"></script>
+	<script src="runtime/bundle.js"></script>
 	<style>
+		*, *::before, *::after {
+			-webkit-tap-highlight-color: transparent;
+			-webkit-touch-callout: none;
+		}
+		#canvas_minipaint, #canvas_minipaint_background, #canvas_minipaint_overlay, #main_wrapper {
+			touch-action: none;
+		}
 		.logo {
 			display: inline-flex !important;
 			align-items: center;

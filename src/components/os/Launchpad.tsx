@@ -1,11 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Check, Plus, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Plus, Search, Settings } from 'lucide-react';
 import { AppId } from '../../types/os';
 import { APPS, MAX_DOCK_APPS } from '../../data/initialData';
 import { AppIcon } from '../icons/CatalinaIcons';
 import { getAppName, I18N, LangCode } from '../../utils/i18n';
 import { ContextMenuItem } from './DesktopContextMenu';
 import { clientToStage, rectToStage } from '../../utils/viewport';
+import { AndroidInstalledApp, getAndroidLauncherBridge } from '../../utils/androidBridge';
 
 interface LaunchpadProps {
   open: boolean;
@@ -32,7 +33,10 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
 }) => {
   const t = I18N[lang];
   const ja = lang === 'ja';
+  const androidLauncher = useMemo(() => getAndroidLauncherBridge(), []);
   const [query, setQuery] = useState('');
+  const [tab, setTab] = useState<'all' | 'mac' | 'android'>('all');
+  const [androidApps, setAndroidApps] = useState<AndroidInstalledApp[]>([]);
   const [mounted, setMounted] = useState(open);
   const [dragState, setDragState] = useState<{
     appId: AppId;
@@ -48,6 +52,14 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
       setMounted(true);
       setQuery('');
       setDragState(null);
+      if (androidLauncher) {
+        try {
+          const parsed = JSON.parse(androidLauncher.getInstalledAppsJson()) as AndroidInstalledApp[];
+          setAndroidApps(Array.isArray(parsed) ? parsed : []);
+        } catch {
+          setAndroidApps([]);
+        }
+      }
       return;
     }
     if (mounted) {
@@ -55,16 +67,29 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
       const timer = window.setTimeout(() => setMounted(false), 230);
       return () => window.clearTimeout(timer);
     }
-  }, [open, mounted]);
+  }, [open, mounted, androidLauncher]);
 
   if (!mounted) return null;
 
   const q = query.trim().toLowerCase();
-  const list = APPS.filter((a) => {
-    if (a.id === 'launchpad') return false;
-    const locName = getAppName(a.id, lang).toLowerCase();
-    return a.name.toLowerCase().includes(q) || locName.includes(q);
-  });
+  const list =
+    androidLauncher && tab === 'android'
+      ? []
+      : APPS.filter((a) => {
+          if (a.id === 'launchpad') return false;
+          const locName = getAppName(a.id, lang).toLowerCase();
+          return a.name.toLowerCase().includes(q) || locName.includes(q);
+        });
+
+  const filteredAndroidApps =
+    androidLauncher && tab !== 'mac'
+      ? androidApps.filter(
+          (app) =>
+            !q ||
+            app.label.toLowerCase().includes(q) ||
+            app.packageName.toLowerCase().includes(q)
+        )
+      : [];
 
   const handleStartIconMouseDown = (e: React.MouseEvent<HTMLButtonElement>, appId: AppId) => {
     if (e.button !== 0) return;
@@ -167,6 +192,32 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
     ]);
   };
 
+  const handleAndroidAppContextMenu = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    app: AndroidInstalledApp
+  ) => {
+    if (!androidLauncher) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pt = clientToStage(e.clientX, e.clientY);
+    onShowContextMenu?.(pt.x, pt.y, [
+      {
+        label: ja ? `${app.label}を開く` : `Open ${app.label}`,
+        action: () => {
+          onClose();
+          androidLauncher.launchApp(app.packageName);
+        },
+      },
+      {
+        label: ja ? 'アプリ情報' : 'App Info',
+        action: () => {
+          onClose();
+          androidLauncher.openAppInfo(app.packageName);
+        },
+      },
+    ]);
+  };
+
   return (
     <div
       onClick={() => {
@@ -181,22 +232,61 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-64 flex items-center gap-2 px-3 h-7 rounded-[6px] bg-white/15 border border-white/25 text-white mb-10 shrink-0"
+        className={`flex flex-wrap items-center justify-center gap-3 shrink-0 ${
+          androidLauncher ? 'mb-6' : 'mb-10'
+        }`}
       >
-        <Search className="w-3.5 h-3.5 text-white/75" />
-        <input
-          type="text"
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t.search}
-          className="flex-1 bg-transparent text-[13px] outline-none placeholder:text-white/65"
-        />
+        <div className="w-64 flex items-center gap-2 px-3 h-7 rounded-[6px] bg-white/15 border border-white/25 text-white">
+          <Search className="w-3.5 h-3.5 text-white/75" />
+          <input
+            type="text"
+            autoFocus={!androidLauncher}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t.search}
+            className="flex-1 bg-transparent text-[13px] outline-none placeholder:text-white/65"
+          />
+        </div>
+
+        {androidLauncher && (
+          <div className="flex items-center gap-2">
+            <div className="flex items-center p-0.5 rounded-[6px] bg-white/15 border border-white/25 text-[11.5px] text-white">
+              {([
+                { id: 'all', label: ja ? 'すべて' : 'All' },
+                { id: 'mac', label: ja ? 'Macアプリ' : 'Mac Apps' },
+                { id: 'android', label: ja ? 'Androidアプリ' : 'Android Apps' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setTab(opt.id)}
+                  className={`px-2.5 py-0.5 rounded-[4px] transition-colors ${
+                    tab === opt.id ? 'bg-white/25 font-semibold' : 'text-white/80 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                androidLauncher.openAndroidSettings();
+              }}
+              title={ja ? 'Android設定' : 'Android Settings'}
+              className="h-7 px-2.5 rounded-[6px] bg-white/15 border border-white/25 text-white text-[11.5px] flex items-center gap-1 hover:bg-white/25"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>{ja ? '設定' : 'Settings'}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[820px] flex flex-wrap items-center justify-center gap-x-12 gap-y-10 pt-6 overflow-y-auto mac-scrollbar"
+        className="w-full max-w-[860px] flex flex-wrap items-center justify-center gap-x-10 gap-y-8 pt-4 overflow-y-auto mac-scrollbar"
       >
         {list.map((app) => {
           const name = getAppName(app.id, lang);
@@ -258,6 +348,38 @@ export const Launchpad: React.FC<LaunchpadProps> = ({
             </div>
           );
         })}
+
+        {filteredAndroidApps.map((app) => (
+          <div key={app.packageName} className="relative group flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose();
+                androidLauncher?.launchApp(app.packageName);
+              }}
+              onContextMenu={(e) => handleAndroidAppContextMenu(e, app)}
+              className="flex flex-col items-center gap-2 focus:outline-none cursor-default w-[84px]"
+            >
+              <div className="transition-transform duration-150 group-hover:scale-105 group-active:scale-95 drop-shadow-[0_6px_12px_rgba(0,0,0,0.4)]">
+                {app.icon ? (
+                  <img
+                    src={app.icon}
+                    alt={app.label}
+                    className="w-[68px] h-[68px] rounded-[16px] object-cover"
+                  />
+                ) : (
+                  <div className="w-[68px] h-[68px] rounded-[16px] bg-neutral-700 text-white flex items-center justify-center font-semibold text-2xl">
+                    {app.label.slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+              </div>
+              <span className="text-[12px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)] line-clamp-2 text-center leading-tight">
+                {app.label}
+              </span>
+            </button>
+          </div>
+        ))}
       </div>
 
       {/* Live Dock Drop Target Bar shown while dragging an app out of Launchpad */}

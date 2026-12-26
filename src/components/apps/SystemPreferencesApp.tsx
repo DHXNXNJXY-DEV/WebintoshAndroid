@@ -43,6 +43,7 @@ import { ACCENT_COLORS, DEFAULT_DOCK_APPS, DEFAULT_USER_AVATAR_COLORS, WALLPAPER
 import { playAlertSound } from '../../utils/audio';
 import { I18N, LangCode, SUPPORTED_LANGUAGES } from '../../utils/i18n';
 import { UserAvatar } from '../os/LockScreen';
+import { getAndroidLauncherBridge } from '../../utils/androidBridge';
 
 interface SystemPreferencesAppProps {
   initialPane?: string;
@@ -145,7 +146,20 @@ export const SystemPreferencesApp: React.FC<SystemPreferencesAppProps> = ({
 
   const [history, setHistory] = useState<PaneId[]>([(initialPane as PaneId) || 'home']);
   const [histIdx, setHistIdx] = useState(0);
+  const [, setLauncherTick] = useState(0);
   const pane = history[histIdx] || 'home';
+
+  useEffect(() => {
+    const launcher = getAndroidLauncherBridge();
+    if (!launcher) return;
+    const refresh = () => setLauncherTick((v) => v + 1);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
 
   const navigate = (next: PaneId) => {
     if (next === pane) return;
@@ -587,6 +601,52 @@ export const SystemPreferencesApp: React.FC<SystemPreferencesAppProps> = ({
                 label={ja ? 'パスワードなしの場合に自動ログイン' : 'Auto-login when account has no password'}
               />
             </div>
+
+            {(() => {
+              const launcher = getAndroidLauncherBridge();
+              if (!launcher) return null;
+              const isDefault = launcher.isDefaultLauncher();
+              return (
+                <div className="border-t border-black/10 dark:border-white/10 pt-5 grid grid-cols-[150px_1fr] items-start gap-4">
+                  <span className="text-right font-medium text-neutral-600 dark:text-neutral-300 pt-1">
+                    {ja ? 'Androidランチャー:' : 'Android Launcher:'}
+                  </span>
+                  <div className="space-y-2">
+                    <div className="text-[12.5px] text-neutral-700 dark:text-neutral-200">
+                      {isDefault
+                        ? ja
+                          ? 'Webintoshは現在デフォルトのホームランチャーです。'
+                          : 'Webintosh is currently set as your default Home Launcher.'
+                        : ja
+                        ? 'WebintoshをAndroidのデフォルトホームアプリに設定できます。'
+                        : 'Set Webintosh as your default Android Home app to launch directly from Home.'}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => launcher.openHomeSettings()}
+                        className="px-3 py-1 rounded-[5px] bg-[var(--mac-accent)] text-white text-[12px] font-medium hover:opacity-90"
+                      >
+                        {isDefault
+                          ? ja
+                            ? 'ホームアプリ設定を変更'
+                            : 'Change Default Home App'
+                          : ja
+                          ? 'デフォルトランチャーに設定'
+                          : 'Set as Default Launcher'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => launcher.openAndroidSettings()}
+                        className="px-3 py-1 rounded-[5px] bg-white dark:bg-[#3a3a3d] border border-black/15 dark:border-white/15 text-[12px] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                      >
+                        {ja ? 'Android設定を開く' : 'Android Settings'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 

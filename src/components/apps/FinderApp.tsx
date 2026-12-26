@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   getDefaultAppForFile,
   getOpenWithApps,
@@ -9,6 +9,13 @@ import {
   isVideoFile,
   isVSCodeFile,
 } from '../../utils/fileAssociations';
+import {
+  AndroidFsEntry,
+  AndroidFsRoots,
+  AndroidInstalledApp,
+  getAndroidFileBridge,
+  getAndroidLauncherBridge,
+} from '../../utils/androidBridge';
 import {
   ChevronLeft,
   ChevronRight,
@@ -67,6 +74,7 @@ interface FinderAppProps {
   onEmptyTrash: () => void;
   onOpenApp: (appId: AppId, payload?: Record<string, unknown>) => void;
   onOpenFile?: (file: FileItem) => void;
+  onPrepareFile?: (file: FileItem) => FileItem;
   onRequestOpenWith?: (file: FileItem, reason?: 'unsuitable' | 'choose') => void;
   onShowContextMenu?: (x: number, y: number, items: ContextMenuItem[]) => void;
 }
@@ -144,10 +152,17 @@ export const FinderApp: React.FC<FinderAppProps> = ({
   onEmptyTrash,
   onOpenApp,
   onOpenFile,
+  onPrepareFile,
   onRequestOpenWith,
   onShowContextMenu,
 }) => {
   const t = I18N[lang];
+  const androidFb = useMemo(() => getAndroidFileBridge(), []);
+  const androidLauncher = useMemo(() => getAndroidLauncherBridge(), []);
+  const [androidHasAccess, setAndroidHasAccess] = useState<boolean>(() =>
+    androidFb ? androidFb.hasStorageAccess() : false
+  );
+  const [androidRefreshTick, setAndroidRefreshTick] = useState(0);
   const [history, setHistory] = useState<string[]>([initialFolder]);
   const [histIdx, setHistIdx] = useState(0);
   const [viewMode, setViewMode] = useState<'icons' | 'list' | 'columns'>('icons');
@@ -170,6 +185,67 @@ export const FinderApp: React.FC<FinderAppProps> = ({
   const folderUploadRef = useRef<HTMLInputElement>(null);
   const fileAreaRef = useRef<HTMLDivElement>(null);
   const suppressClearClickRef = useRef(false);
+  const lastTouchTapRef = useRef<{ id: string; time: number } | null>(null);
+
+  useEffect(() => {
+    if (!androidFb) return;
+    const prev = window.__onAndroidStoragePermissionChanged;
+    window.__onAndroidStoragePermissionChanged = () => {
+      prev?.();
+      setAndroidHasAccess(androidFb.hasStorageAccess());
+      setAndroidRefreshTick((v) => v + 1);
+    };
+    return () => {
+      window.__onAndroidStoragePermissionChanged = prev;
+    };
+  }, [androidFb]);
+
+  const androidRoots = useMemo<AndroidFsRoots | null>(() => {
+    if (!androidFb) return null;
+    try {
+      const parsed = JSON.parse(androidFb.getRootsJson()) as AndroidFsRoots;
+      return parsed && parsed.storageRoot ? parsed : null;
+    } catch {
+      return null;
+    }
+  }, [androidFb, androidHasAccess, androidRefreshTick]);
+
+  const refreshAndroid = () => {
+    if (androidFb) setAndroidRefreshTick((v) => v + 1);
+  };
+
+  const resolveAndroidDir = (folderId: string): string | null => {
+    if (!androidFb || !androidRoots) return null;
+    if (folderId.startsWith('android:')) return folderId.slice('android:'.length);
+    switch (folderId) {
+      case 'documents':
+      case 'icloud':
+        return androidRoots.documents;
+      case 'downloads':
+        return androidRoots.downloads;
+      case 'pictures':
+        return androidRoots.pictures;
+      case 'music':
+        return androidRoots.music;
+      default:
+        return null;
+    }
+  };
+
+  const mapAndroidEntryToFileItem = (entry: AndroidFsEntry, parentId: string): FileItem => ({
+    id: `android:${entry.path}`,
+    name: entry.name,
+    parentId,
+    kind: entry.kind,
+    size: entry.isDir ? '--' : entry.size || '--',
+    sizeBytes: entry.isDir ? undefined : entry.sizeBytes,
+    modified: entry.modified || 'Today',
+    mimeType: entry.mimeType || undefined,
+    imageSrc: entry.kind === 'image' ? entry.contentUrl : undefined,
+    mediaUrl: !entry.isDir ? entry.contentUrl : undefined,
+    pdfDataUrl: entry.kind === 'pdf' ? entry.contentUrl : undefined,
+    androidPath: entry.path,
+  });
 
   const fileClipboard = onSetFileClipboard ? sharedClipboard ?? null : localClipboard;
   const setFileClipboard = (clip: { mode: 'copy' | 'cut'; ids: string[] } | null) => {
@@ -186,6 +262,28 @@ export const FinderApp: React.FC<FinderAppProps> = ({
   const hasExternalFiles = (dt: DataTransfer) => Array.from(dt.types || []).includes('Files');
 
   const uploadBatch = (targetFolderId: string, payload: ExternalDropSnapshot | File[]) => {
+    const rawFiles = Array.isArray(payload) ? payload : payload.files;
+    const targetAndroidDir = resolveAndroidDir(targetFolderId);
+    if (androidFb && targetAndroidDir) {
+      if (!rawFiles.length) return;
+      let remaining = rawFiles.length;
+      rawFiles.forEach((f) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            androidFb.saveBase64File(targetAndroidDir, f.name, reader.result);
+          }
+          remaining -= 1;
+          if (remaining <= 0) refreshAndroid();
+        };
+        reader.onerror = () => {
+          remaining -= 1;
+          if (remaining <= 0) refreshAndroid();
+        };
+        reader.readAsDataURL(f);
+      });
+      return;
+    }
     if (Array.isArray(payload)) {
       if (!payload.length) return;
       if (onUploadFiles) {
@@ -263,20 +361,23 @@ export const FinderApp: React.FC<FinderAppProps> = ({
     if (sourceIds.length === 0) return;
 
     if (mappedTarget === 'trash') {
-      sourceIds.forEach((id) => onMoveToTrash(id));
+      sourceIds.forEach((id) => trashAction(id));
       setSelectedIds((cur) => cur.filter((id) => !sourceIds.includes(id)));
-    } else if (onMoveFile) {
+    } else {
       sourceIds.forEach((id) => {
-        if (canDropInto(mappedTarget, id)) onMoveFile(id, mappedTarget);
+        if (canDropInto(mappedTarget, id)) moveAction(id, mappedTarget);
       });
       setSelectedIds([]);
     }
   };
 
   const currentFolder = history[histIdx];
-  const quickLook = useMemo(
-    () => files.find((f) => f.id === quickLookId) || null,
-    [files, quickLookId]
+  const isAndroidBridgedView = Boolean(
+    androidFb &&
+      (currentFolder === 'recents' ||
+        currentFolder === 'trash' ||
+        currentFolder === 'macintosh' ||
+        resolveAndroidDir(currentFolder) !== null)
   );
 
   const navigate = (folderId: string) => {
@@ -289,15 +390,70 @@ export const FinderApp: React.FC<FinderAppProps> = ({
   };
 
   const folderLabel = useMemo(() => {
+    if (currentFolder.startsWith('android:')) {
+      const p = currentFolder.slice('android:'.length);
+      if (androidRoots && p === androidRoots.storageRoot) {
+        return lang === 'ja' ? '内部ストレージ' : 'Internal Storage';
+      }
+      return p.split('/').filter(Boolean).pop() || 'Storage';
+    }
     const customName = files.find((f) => f.id === currentFolder)?.name;
     return getFolderLabel(currentFolder, lang, customName || (lang === 'ja' ? 'フォルダ' : 'Folder'));
-  }, [currentFolder, files, lang]);
+  }, [currentFolder, files, lang, androidRoots]);
 
   const items = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (currentFolder === 'applications') return [];
     let list: FileItem[] = [];
-    if (currentFolder === 'recents') {
+    if (androidFb) {
+      if (currentFolder === 'macintosh') {
+        list = ['Applications', 'Desktop', 'Documents', 'Downloads', 'Pictures', 'Music'].map((name) => ({
+          id: name.toLowerCase(),
+          name,
+          parentId: 'macintosh',
+          kind: 'folder',
+          size: '--',
+          modified: 'Today',
+        }));
+        if (androidRoots?.storageRoot) {
+          list.push({
+            id: `android:${androidRoots.storageRoot}`,
+            name: lang === 'ja' ? '内部ストレージ' : 'Internal Storage',
+            parentId: 'macintosh',
+            kind: 'folder',
+            size: '--',
+            modified: 'Today',
+            androidPath: androidRoots.storageRoot,
+          });
+        }
+      } else if (currentFolder === 'recents') {
+        try {
+          const parsed = JSON.parse(androidFb.listRecentsJson()) as AndroidFsEntry[];
+          list = parsed.map((entry) => mapAndroidEntryToFileItem(entry, 'recents'));
+        } catch {
+          list = [];
+        }
+      } else if (currentFolder === 'trash') {
+        try {
+          const parsed = JSON.parse(androidFb.listTrashJson()) as AndroidFsEntry[];
+          list = parsed.map((entry) => mapAndroidEntryToFileItem(entry, 'trash'));
+        } catch {
+          list = [];
+        }
+      } else {
+        const androidDir = resolveAndroidDir(currentFolder);
+        if (androidDir) {
+          try {
+            const parsed = JSON.parse(androidFb.listDirectoryJson(androidDir)) as AndroidFsEntry[];
+            list = parsed.map((entry) => mapAndroidEntryToFileItem(entry, currentFolder));
+          } catch {
+            list = [];
+          }
+        } else {
+          list = files.filter((f) => f.parentId === currentFolder);
+        }
+      }
+    } else if (currentFolder === 'recents') {
       list = files.filter((f) => f.parentId !== 'trash' && f.kind !== 'folder');
     } else if (currentFolder === 'macintosh') {
       list = ['Applications', 'Desktop', 'Documents', 'Downloads', 'Pictures'].map((name) => ({
@@ -315,7 +471,12 @@ export const FinderApp: React.FC<FinderAppProps> = ({
     }
     if (q) list = list.filter((f) => f.name.toLowerCase().includes(q));
     return list;
-  }, [currentFolder, files, query]);
+  }, [currentFolder, files, query, androidFb, androidRoots, androidHasAccess, androidRefreshTick, lang]);
+
+  const quickLook = useMemo(
+    () => items.find((f) => f.id === quickLookId) || files.find((f) => f.id === quickLookId) || null,
+    [items, files, quickLookId]
+  );
 
   const visibleApps = useMemo(() => {
     if (currentFolder !== 'applications') return [];
@@ -323,12 +484,143 @@ export const FinderApp: React.FC<FinderAppProps> = ({
     return APPS.filter((a) => a.id !== 'launchpad' && (!q || a.name.toLowerCase().includes(q)));
   }, [currentFolder, query]);
 
+  const visibleAndroidApps = useMemo<AndroidInstalledApp[]>(() => {
+    if (currentFolder !== 'applications' || !androidLauncher) return [];
+    const q = query.trim().toLowerCase();
+    try {
+      const all = JSON.parse(androidLauncher.getInstalledAppsJson()) as AndroidInstalledApp[];
+      if (!Array.isArray(all)) return [];
+      return q
+        ? all.filter(
+            (a) =>
+              a.label.toLowerCase().includes(q) || a.packageName.toLowerCase().includes(q)
+          )
+        : all;
+    } catch {
+      return [];
+    }
+  }, [currentFolder, androidLauncher, query]);
+
   const selectedItem = items.find((i) => i.id === selectedId) || null;
   const selectedItems = items.filter((i) => selectedIds.includes(i.id));
   const canCreate = !['recents', 'applications', 'trash', 'macintosh'].includes(currentFolder);
   const destFolderId = currentFolder === 'icloud' ? 'documents' : currentFolder;
 
+  const createFolderAction = (targetFolderId: string, name: string) => {
+    const dir = resolveAndroidDir(targetFolderId);
+    if (androidFb && dir) {
+      androidFb.createDirectory(dir, name);
+      refreshAndroid();
+      return;
+    }
+    onCreateFolder(targetFolderId, name);
+  };
+
+  const createFileAction = (targetFolderId: string, name: string, content = '') => {
+    const dir = resolveAndroidDir(targetFolderId);
+    if (androidFb && dir) {
+      androidFb.createTextFile(dir, name, content);
+      refreshAndroid();
+      return;
+    }
+    onCreateFile(targetFolderId, name, content);
+  };
+
+  const duplicateAction = (fileId: string) => {
+    if (fileId.startsWith('android:') && androidFb) {
+      const srcPath = fileId.slice('android:'.length);
+      const slashIdx = srcPath.lastIndexOf('/');
+      const parentDir = slashIdx > 0 ? srcPath.slice(0, slashIdx) : androidRoots?.documents || '';
+      if (parentDir) {
+        androidFb.copyPath(srcPath, parentDir);
+        refreshAndroid();
+      }
+      return;
+    }
+    onDuplicateFile(fileId);
+  };
+
+  const moveAction = (fileId: string, targetFolderId: string) => {
+    if (fileId.startsWith('android:') && androidFb) {
+      const srcPath = fileId.slice('android:'.length);
+      if (targetFolderId === 'trash') {
+        androidFb.moveToTrash(srcPath);
+        refreshAndroid();
+        return;
+      }
+      const destDir = resolveAndroidDir(targetFolderId);
+      if (destDir) {
+        androidFb.movePath(srcPath, destDir);
+        refreshAndroid();
+      }
+      return;
+    }
+    if (targetFolderId === 'trash') {
+      onMoveToTrash(fileId);
+    } else {
+      onMoveFile?.(fileId, targetFolderId);
+    }
+  };
+
+  const copyAction = (fileId: string, targetFolderId: string) => {
+    if (fileId.startsWith('android:') && androidFb) {
+      const srcPath = fileId.slice('android:'.length);
+      const destDir = resolveAndroidDir(targetFolderId);
+      if (destDir) {
+        androidFb.copyPath(srcPath, destDir);
+        refreshAndroid();
+      }
+      return;
+    }
+    if (onCopyFile) onCopyFile(fileId, targetFolderId);
+    else onDuplicateFile(fileId);
+  };
+
+  const trashAction = (fileId: string) => {
+    if (fileId.startsWith('android:') && androidFb) {
+      androidFb.moveToTrash(fileId.slice('android:'.length));
+      refreshAndroid();
+      return;
+    }
+    onMoveToTrash(fileId);
+  };
+
+  const restoreAction = (fileId: string) => {
+    if (fileId.startsWith('android:') && androidFb) {
+      androidFb.restoreFromTrash(fileId.slice('android:'.length));
+      refreshAndroid();
+      return;
+    }
+    onRestoreFromTrash(fileId);
+  };
+
+  const emptyTrashAction = () => {
+    if (androidFb) {
+      androidFb.emptyTrash();
+      refreshAndroid();
+    }
+    onEmptyTrash();
+  };
+
   const getMoveTargetsFor = (excludeIds: string[]) => {
+    const isSourceAndroid = androidFb && androidRoots && excludeIds.some((id) => id.startsWith('android:'));
+    if (isSourceAndroid && androidRoots) {
+      const baseTargets: Array<{ id: string; label: string; isRoot: boolean }> = [
+        { id: 'documents', label: getFolderLabel('documents', lang, 'Documents'), isRoot: true },
+        { id: 'downloads', label: getFolderLabel('downloads', lang, 'Downloads'), isRoot: true },
+        { id: 'pictures', label: getFolderLabel('pictures', lang, 'Pictures'), isRoot: true },
+        { id: 'music', label: getFolderLabel('music', lang, 'Music'), isRoot: true },
+        {
+          id: `android:${androidRoots.storageRoot}`,
+          label: lang === 'ja' ? '内部ストレージ' : 'Internal Storage',
+          isRoot: true,
+        },
+      ];
+      const subFolders = items
+        .filter((f) => f.kind === 'folder' && !excludeIds.includes(f.id) && f.id.startsWith('android:'))
+        .map((f) => ({ id: f.id, label: f.name, isRoot: false }));
+      return [...baseTargets, ...subFolders];
+    }
     const blocked = new Set<string>(excludeIds);
     let changed = true;
     while (changed) {
@@ -363,14 +655,10 @@ export const FinderApp: React.FC<FinderAppProps> = ({
     if (!canCreate || !fileClipboard || fileClipboard.ids.length === 0) return;
     const mode = modeOverride || fileClipboard.mode;
     if (mode === 'cut') {
-      if (onMoveFile) {
-        fileClipboard.ids.forEach((id) => onMoveFile(id, destFolderId));
-      }
+      fileClipboard.ids.forEach((id) => moveAction(id, destFolderId));
       setFileClipboard(null);
-    } else if (onCopyFile) {
-      fileClipboard.ids.forEach((id) => onCopyFile(id, destFolderId));
     } else {
-      fileClipboard.ids.forEach((id) => onDuplicateFile(id));
+      fileClipboard.ids.forEach((id) => copyAction(id, destFolderId));
     }
   };
 
@@ -386,19 +674,15 @@ export const FinderApp: React.FC<FinderAppProps> = ({
       {
         label: t.newFolder,
         action: () => {
-          const count = files.filter(
-            (f) => f.parentId === destFolderId && f.name.startsWith('Untitled Folder')
-          ).length;
-          onCreateFolder(destFolderId, count === 0 ? 'Untitled Folder' : `Untitled Folder ${count + 1}`);
+          const count = items.filter((f) => f.name.startsWith('Untitled Folder')).length;
+          createFolderAction(destFolderId, count === 0 ? 'Untitled Folder' : `Untitled Folder ${count + 1}`);
         },
       },
       {
         label: t.newTextFile,
         action: () => {
-          const count = files.filter(
-            (f) => f.parentId === destFolderId && f.name.startsWith('untitled')
-          ).length;
-          onCreateFile(destFolderId, count === 0 ? 'untitled.txt' : `untitled-${count + 1}.txt`, '');
+          const count = items.filter((f) => f.name.startsWith('untitled')).length;
+          createFileAction(destFolderId, count === 0 ? 'untitled.txt' : `untitled-${count + 1}.txt`, '');
         },
       },
       ...(clipCount > 0 && fileClipboard
@@ -423,7 +707,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                   : `Paste ${clipCount} Items`,
               action: () => handlePasteHere(),
             },
-            ...(fileClipboard.mode === 'copy' && onMoveFile
+            ...(fileClipboard.mode === 'copy'
               ? [
                   {
                     label:
@@ -470,6 +754,14 @@ export const FinderApp: React.FC<FinderAppProps> = ({
 
   const openQuickLook = (item: FileItem) => {
     setQuickLookId(item.id);
+    if (item.androidPath && androidFb && item.kind !== 'image') {
+      try {
+        setEditorDraft(androidFb.readFileText(item.androidPath) || '');
+        return;
+      } catch {
+        // fallback to existing content
+      }
+    }
     setEditorDraft(item.content || '');
   };
 
@@ -482,13 +774,14 @@ export const FinderApp: React.FC<FinderAppProps> = ({
       onOpenFile(item);
       return;
     }
-    const target = getDefaultAppForFile(item);
+    const prepared = onPrepareFile ? onPrepareFile(item) : item;
+    const target = getDefaultAppForFile(prepared);
     if (target) {
-      onOpenApp(target, { fileId: item.id, seq: Date.now() });
+      onOpenApp(target, { fileId: prepared.id, seq: Date.now() });
     } else if (onRequestOpenWith) {
-      onRequestOpenWith(item, 'unsuitable');
+      onRequestOpenWith(prepared, 'unsuitable');
     } else {
-      openQuickLook(item);
+      openQuickLook(prepared);
     }
   };
 
@@ -529,9 +822,9 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                   lang === 'ja'
                     ? `${batch.length}個の項目を複製`
                     : `Duplicate ${batch.length} Items`,
-                action: () => batch.forEach((b) => onDuplicateFile(b.id)),
+                action: () => batch.forEach((b) => duplicateAction(b.id)),
               },
-              ...(onMoveFile && currentFolder !== 'trash'
+              ...(currentFolder !== 'trash'
                 ? [
                     {
                       label: lang === 'ja' ? '移動先…' : 'Move to…',
@@ -547,7 +840,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                             submenu: moveTargets.map((dst) => ({
                               label: dst.label,
                               action: () => {
-                                activeIds.forEach((id) => onMoveFile(id, dst.id));
+                                activeIds.forEach((id) => moveAction(id, dst.id));
                                 setSelectedIds([]);
                               },
                             })),
@@ -556,7 +849,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                       : []),
                   ]
                 : []),
-              ...(onCopyFile && currentFolder !== 'trash'
+              ...(currentFolder !== 'trash'
                 ? [
                     {
                       label: lang === 'ja' ? 'コピー先…' : 'Copy to…',
@@ -571,7 +864,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                                 : `Copy ${batch.length} Items to`,
                             submenu: moveTargets.map((dst) => ({
                               label: dst.label,
-                              action: () => activeIds.forEach((id) => onCopyFile(id, dst.id)),
+                              action: () => activeIds.forEach((id) => copyAction(id, dst.id)),
                             })),
                           },
                         ]
@@ -583,7 +876,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                 ? {
                     label: t.putBack,
                     action: () => {
-                      batch.forEach((b) => onRestoreFromTrash(b.id));
+                      batch.forEach((b) => restoreAction(b.id));
                       setSelectedIds([]);
                     },
                   }
@@ -593,7 +886,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                         ? `${batch.length}個の項目をゴミ箱に入れる`
                         : `Move ${batch.length} Items to Trash`,
                     action: () => {
-                      batch.forEach((b) => onMoveToTrash(b.id));
+                      batch.forEach((b) => trashAction(b.id));
                       setSelectedIds([]);
                     },
                   },
@@ -641,7 +934,10 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                     ? `${getAppName(opt.appId, lang)} ${t.defaultAppTag}`
                     : getAppName(opt.appId, lang),
                   icon: <AppIcon appId={opt.appId} size={15} />,
-                  action: () => onOpenApp(opt.appId, { fileId: item.id, seq: Date.now() }),
+                  action: () => {
+                    const prepared = onPrepareFile ? onPrepareFile(item) : item;
+                    onOpenApp(opt.appId, { fileId: prepared.id, seq: Date.now() });
+                  },
                 })),
                 ...(openWithOptions.length > 0 ? [{ divider: true }] : []),
                 {
@@ -650,6 +946,14 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                 },
               ],
             },
+            ...(androidFb && item.androidPath
+              ? [
+                  {
+                    label: lang === 'ja' ? 'Androidアプリで開く' : 'Open with Android App',
+                    action: () => androidFb.openWithAndroid(item.androidPath!, item.mimeType || '*/*'),
+                  },
+                ]
+              : []),
           ]
         : []),
       { divider: true },
@@ -671,8 +975,8 @@ export const FinderApp: React.FC<FinderAppProps> = ({
               label: lang === 'ja' ? 'カット' : 'Cut',
               action: () => setFileClipboard({ mode: 'cut', ids: [item.id] }),
             },
-            { label: t.duplicate, action: () => onDuplicateFile(item.id) },
-            ...(onMoveFile && currentFolder !== 'trash'
+            { label: t.duplicate, action: () => duplicateAction(item.id) },
+            ...(currentFolder !== 'trash'
               ? [
                   {
                     label: lang === 'ja' ? '移動先…' : 'Move to…',
@@ -685,7 +989,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                           submenu: moveTargets.map((dst) => ({
                             label: dst.label,
                             action: () => {
-                              onMoveFile(item.id, dst.id);
+                              moveAction(item.id, dst.id);
                               setSelectedIds((cur) => cur.filter((id) => id !== item.id));
                             },
                           })),
@@ -694,7 +998,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                     : []),
                 ]
               : []),
-            ...(onCopyFile && currentFolder !== 'trash'
+            ...(currentFolder !== 'trash'
               ? [
                   {
                     label: lang === 'ja' ? 'コピー先…' : 'Copy to…',
@@ -706,7 +1010,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                           label: lang === 'ja' ? 'コピー先' : 'Copy to',
                           submenu: moveTargets.map((dst) => ({
                             label: dst.label,
-                            action: () => onCopyFile(item.id, dst.id),
+                            action: () => copyAction(item.id, dst.id),
                           })),
                         },
                       ]
@@ -718,11 +1022,11 @@ export const FinderApp: React.FC<FinderAppProps> = ({
               : []),
             { divider: true },
             currentFolder === 'trash'
-              ? { label: t.putBack, action: () => onRestoreFromTrash(item.id) }
+              ? { label: t.putBack, action: () => restoreAction(item.id) }
               : {
                   label: t.moveToTrash,
                   action: () => {
-                    onMoveToTrash(item.id);
+                    trashAction(item.id);
                     setSelectedId(null);
                   },
                 },
@@ -735,7 +1039,12 @@ export const FinderApp: React.FC<FinderAppProps> = ({
 
   const commitRename = () => {
     if (renamingId && renameVal.trim()) {
-      onUpdateFile(renamingId, { name: renameVal.trim(), modified: 'Just now' });
+      if (renamingId.startsWith('android:') && androidFb) {
+        androidFb.renamePath(renamingId.slice('android:'.length), renameVal.trim());
+        refreshAndroid();
+      } else {
+        onUpdateFile(renamingId, { name: renameVal.trim(), modified: 'Just now' });
+      }
     }
     setRenamingId(null);
   };
@@ -836,7 +1145,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
           currentFolder !== 'trash'
         ) {
           e.preventDefault();
-          selectedItems.forEach((it) => onMoveToTrash(it.id));
+          selectedItems.forEach((it) => trashAction(it.id));
           setSelectedIds([]);
         }
       }}
@@ -951,7 +1260,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
             {currentFolder === 'trash' && items.length > 0 && (
               <button
                 type="button"
-                onClick={onEmptyTrash}
+                onClick={emptyTrashAction}
                 className="px-2.5 py-1 rounded-[5px] text-[11.5px] font-medium border border-black/15 dark:border-white/15 bg-white dark:bg-neutral-700 hover:bg-neutral-100"
               >
                 {t.emptyTrash}
@@ -963,8 +1272,8 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                   type="button"
                   title={t.newFolder}
                   onClick={() => {
-                    const count = files.filter((f) => f.parentId === currentFolder && f.name.startsWith('Untitled Folder')).length;
-                    onCreateFolder(currentFolder, count === 0 ? 'Untitled Folder' : `Untitled Folder ${count + 1}`);
+                    const count = items.filter((f) => f.name.startsWith('Untitled Folder')).length;
+                    createFolderAction(destFolderId, count === 0 ? 'Untitled Folder' : `Untitled Folder ${count + 1}`);
                   }}
                   className="p-1.5 rounded-[5px] hover:bg-black/10 dark:hover:bg-white/10"
                 >
@@ -974,9 +1283,9 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                   type="button"
                   title={t.newTextFile}
                   onClick={() => {
-                    const count = files.filter((f) => f.parentId === currentFolder && f.name.startsWith('untitled')).length;
-                    onCreateFile(
-                      currentFolder,
+                    const count = items.filter((f) => f.name.startsWith('untitled')).length;
+                    createFileAction(
+                      destFolderId,
                       count === 0 ? 'untitled.txt' : `untitled-${count + 1}.txt`,
                       ''
                     );
@@ -1097,7 +1406,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                 <button
                   type="button"
                   title={t.duplicate}
-                  onClick={() => selectedItems.forEach((s) => onDuplicateFile(s.id))}
+                  onClick={() => selectedItems.forEach((s) => duplicateAction(s.id))}
                   className="p-1.5 rounded-[5px] hover:bg-black/10 dark:hover:bg-white/10"
                 >
                   <FilePlus className="w-3.5 h-3.5" />
@@ -1117,7 +1426,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                     type="button"
                     title={t.putBack}
                     onClick={() => {
-                      selectedItems.forEach((s) => onRestoreFromTrash(s.id));
+                      selectedItems.forEach((s) => restoreAction(s.id));
                       setSelectedIds([]);
                     }}
                     className="p-1.5 rounded-[5px] hover:bg-black/10 dark:hover:bg-white/10"
@@ -1129,7 +1438,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                     type="button"
                     title={t.moveToTrash}
                     onClick={() => {
-                      selectedItems.forEach((s) => onMoveToTrash(s.id));
+                      selectedItems.forEach((s) => trashAction(s.id));
                       setSelectedIds([]);
                     }}
                     className="p-1.5 rounded-[5px] hover:bg-red-500/15 hover:text-red-500"
@@ -1326,18 +1635,28 @@ export const FinderApp: React.FC<FinderAppProps> = ({
               return Array.from(hits);
             };
 
+            const cleanupTouch = () => {
+              window.removeEventListener('touchmove', onTouchMove);
+              window.removeEventListener('touchend', onTouchEnd);
+              window.removeEventListener('touchcancel', onTouchEnd);
+              window.removeEventListener('contextmenu', onContextTriggered, true);
+            };
+
+            const onContextTriggered = () => {
+              cleanupTouch();
+              setMarquee(null);
+            };
+
             const onTouchMove = (ev: TouchEvent) => {
               const t = Array.from(ev.touches).find((item) => item.identifier === touchId);
               if (!t) return;
               const dx = t.clientX - startClientX;
               const dy = t.clientY - startClientY;
               if (!activeMarquee) {
-                if (Math.hypot(dx, dy) < 5) return;
+                if (Math.hypot(dx, dy) < 7) return;
                 const canScroll = container.scrollHeight > container.clientHeight + 6;
                 if (canScroll && Math.abs(dy) > Math.abs(dx) * 1.4) {
-                  window.removeEventListener('touchmove', onTouchMove);
-                  window.removeEventListener('touchend', onTouchEnd);
-                  window.removeEventListener('touchcancel', onTouchEnd);
+                  cleanupTouch();
                   return;
                 }
                 activeMarquee = true;
@@ -1356,6 +1675,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
             };
 
             const onTouchEnd = () => {
+              cleanupTouch();
               if (activeMarquee) {
                 const pt = getLocalPt(lastClientX, lastClientY);
                 const maxW = Math.max(container.clientWidth, container.scrollWidth);
@@ -1365,14 +1685,12 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                 setSelectedIds(computeHits(startPt.x, startPt.y, cx, cy));
                 setMarquee(null);
               }
-              window.removeEventListener('touchmove', onTouchMove);
-              window.removeEventListener('touchend', onTouchEnd);
-              window.removeEventListener('touchcancel', onTouchEnd);
             };
 
             window.addEventListener('touchmove', onTouchMove, { passive: false });
             window.addEventListener('touchend', onTouchEnd);
             window.addEventListener('touchcancel', onTouchEnd);
+            window.addEventListener('contextmenu', onContextTriggered, true);
           }}
           onDragOver={(e) => {
             if (!hasExternalFiles(e.dataTransfer)) return;
@@ -1416,6 +1734,22 @@ export const FinderApp: React.FC<FinderAppProps> = ({
               )}
             </div>
           )}
+          {androidFb && !androidHasAccess && isAndroidBridgedView && currentFolder !== 'macintosh' && (
+            <div className="mx-3 mt-3 px-3.5 py-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 flex items-center justify-between gap-3 text-[12px]">
+              <span className="text-neutral-800 dark:text-neutral-200">
+                {lang === 'ja'
+                  ? 'Androidストレージにアクセスするには権限が必要です。'
+                  : 'Android storage access is required to browse and edit device files.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => androidFb.requestStorageAccess()}
+                className="shrink-0 px-3 py-1 rounded-[5px] bg-[var(--mac-accent)] text-white font-medium hover:opacity-90"
+              >
+                {lang === 'ja' ? 'アクセスを許可' : 'Grant Access'}
+              </button>
+            </div>
+          )}
           {currentFolder === 'applications' ? (
             <div className="p-4 grid grid-cols-[repeat(auto-fill,minmax(98px,1fr))] gap-4">
               {visibleApps.map((app) => (
@@ -1423,9 +1757,30 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                   key={app.id}
                   type="button"
                   onDoubleClick={() => onOpenApp(app.id)}
+                  onTouchEnd={() => {
+                    const now = Date.now();
+                    if (lastTouchTapRef.current?.id === app.id && now - lastTouchTapRef.current.time < 340) {
+                      lastTouchTapRef.current = null;
+                      onOpenApp(app.id);
+                    } else {
+                      lastTouchTapRef.current = { id: app.id, time: now };
+                    }
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedId(app.id);
+                  }}
+                  onContextMenu={(e) => {
+                    if (!onShowContextMenu) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const pt = clientToStage(e.clientX, e.clientY);
+                    onShowContextMenu(pt.x, pt.y, [
+                      {
+                        label: lang === 'ja' ? `${getAppName(app.id, lang)}を開く` : `Open ${getAppName(app.id, lang)}`,
+                        action: () => onOpenApp(app.id),
+                      },
+                    ]);
                   }}
                   className={`flex flex-col items-center gap-1.5 p-2 rounded-lg text-center ${
                     selectedIds.includes(app.id) ? 'bg-[var(--mac-accent-soft)]' : 'hover:bg-black/5 dark:hover:bg-white/5'
@@ -1433,6 +1788,61 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                 >
                   <AppIcon appId={app.id} size={50} />
                   <span className="text-[11.5px] leading-tight">{getAppName(app.id, lang)}</span>
+                </button>
+              ))}
+              {visibleAndroidApps.map((app) => (
+                <button
+                  key={`android-app-${app.packageName}`}
+                  type="button"
+                  onDoubleClick={() => androidLauncher?.launchApp(app.packageName)}
+                  onTouchEnd={() => {
+                    const now = Date.now();
+                    const tapKey = `android-app-${app.packageName}`;
+                    if (lastTouchTapRef.current?.id === tapKey && now - lastTouchTapRef.current.time < 340) {
+                      lastTouchTapRef.current = null;
+                      androidLauncher?.launchApp(app.packageName);
+                    } else {
+                      lastTouchTapRef.current = { id: tapKey, time: now };
+                    }
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedId(`android-app-${app.packageName}`);
+                  }}
+                  onContextMenu={(e) => {
+                    if (!onShowContextMenu || !androidLauncher) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const pt = clientToStage(e.clientX, e.clientY);
+                    onShowContextMenu(pt.x, pt.y, [
+                      {
+                        label: lang === 'ja' ? `${app.label}を開く` : `Open ${app.label}`,
+                        action: () => androidLauncher.launchApp(app.packageName),
+                      },
+                      {
+                        label: lang === 'ja' ? 'アプリ情報' : 'App Info',
+                        action: () => androidLauncher.openAppInfo(app.packageName),
+                      },
+                    ]);
+                  }}
+                  className={`flex flex-col items-center gap-1.5 p-2 rounded-lg text-center ${
+                    selectedIds.includes(`android-app-${app.packageName}`)
+                      ? 'bg-[var(--mac-accent-soft)]'
+                      : 'hover:bg-black/5 dark:hover:bg-white/5'
+                  }`}
+                >
+                  {app.icon ? (
+                    <img
+                      src={app.icon}
+                      alt={app.label}
+                      className="w-[50px] h-[50px] rounded-[11px] object-cover shadow"
+                    />
+                  ) : (
+                    <div className="w-[50px] h-[50px] rounded-[11px] bg-neutral-600 text-white flex items-center justify-center font-semibold text-base">
+                      {app.label.slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                  <span className="text-[11.5px] leading-tight line-clamp-2 break-words">{app.label}</span>
                 </button>
               ))}
             </div>
@@ -1477,6 +1887,15 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                     onDrop={(e) => item.kind === 'folder' && handleDropOnTarget(e, item.id)}
                     onClick={(e) => handleItemClick(e, item)}
                     onDoubleClick={() => handleOpenItem(item)}
+                    onTouchEnd={() => {
+                      const now = Date.now();
+                      if (lastTouchTapRef.current?.id === item.id && now - lastTouchTapRef.current.time < 340) {
+                        lastTouchTapRef.current = null;
+                        handleOpenItem(item);
+                      } else {
+                        lastTouchTapRef.current = { id: item.id, time: now };
+                      }
+                    }}
                     onContextMenu={(e) => openItemContextMenu(e, item)}
                     className={`flex flex-col items-center gap-1.5 p-2 rounded-lg text-center cursor-default transition-all ${
                       isDragging ? 'opacity-45 scale-95' : ''
@@ -1544,6 +1963,15 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                       onDrop={(e) => item.kind === 'folder' && handleDropOnTarget(e, item.id)}
                       onClick={(e) => handleItemClick(e, item)}
                       onDoubleClick={() => handleOpenItem(item)}
+                      onTouchEnd={() => {
+                        const now = Date.now();
+                        if (lastTouchTapRef.current?.id === item.id && now - lastTouchTapRef.current.time < 340) {
+                          lastTouchTapRef.current = null;
+                          handleOpenItem(item);
+                        } else {
+                          lastTouchTapRef.current = { id: item.id, time: now };
+                        }
+                      }}
                       onContextMenu={(e) => openItemContextMenu(e, item)}
                       className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[12.5px] cursor-default transition-all ${
                         dragItemIds.includes(item.id) ? 'opacity-45' : ''
@@ -1659,6 +2087,15 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                       onDrop={(e) => item.kind === 'folder' && handleDropOnTarget(e, item.id)}
                       onClick={(e) => handleItemClick(e, item)}
                       onDoubleClick={() => handleOpenItem(item)}
+                      onTouchEnd={() => {
+                        const now = Date.now();
+                        if (lastTouchTapRef.current?.id === item.id && now - lastTouchTapRef.current.time < 340) {
+                          lastTouchTapRef.current = null;
+                          handleOpenItem(item);
+                        } else {
+                          lastTouchTapRef.current = { id: item.id, time: now };
+                        }
+                      }}
                       onContextMenu={(e) => openItemContextMenu(e, item)}
                       className={`border-b border-black/5 dark:border-white/5 transition-all ${
                         dragItemIds.includes(item.id) ? 'opacity-45' : ''
@@ -1703,10 +2140,16 @@ export const FinderApp: React.FC<FinderAppProps> = ({
 
         {/* Path & Status bar */}
         <div className="h-[24px] shrink-0 border-t border-black/10 dark:border-white/10 bg-[#f6f6f7] dark:bg-[#2a2a2d] px-3 flex items-center justify-between text-[11px] text-neutral-500">
-          <span>Macintosh HD &gt; {folderLabel}</span>
-          <span>
+          <span className="truncate">
+            {currentFolder.startsWith('android:')
+              ? currentFolder.slice('android:'.length)
+              : androidFb && resolveAndroidDir(currentFolder)
+              ? resolveAndroidDir(currentFolder)
+              : `Macintosh HD > ${folderLabel}`}
+          </span>
+          <span className="shrink-0 ml-2">
             {currentFolder === 'applications'
-              ? t.appsCount(visibleApps.length)
+              ? t.appsCount(visibleApps.length + visibleAndroidApps.length)
               : selectedItems.length > 0
               ? `${selectedItems.length} of ${items.length} selected`
               : t.itemsCount(items.length)}
@@ -1737,6 +2180,7 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                         size: `${Math.max(1, Math.round(new Blob([editorDraft]).size / 1024))} KB`,
                         modified: 'Just now',
                       });
+                      refreshAndroid();
                       setQuickLookId(null);
                     }}
                     className="px-2.5 py-1 rounded bg-[var(--mac-accent)] text-white text-[11.5px] font-medium flex items-center gap-1"
@@ -1811,7 +2255,11 @@ export const FinderApp: React.FC<FinderAppProps> = ({
               <span className="text-neutral-500">{t.size}</span>
               <span className="tabular-nums">{infoItem.sizeBytes ? `${infoItem.sizeBytes.toLocaleString()} bytes` : infoItem.size}</span>
               <span className="text-neutral-500">{t.where}</span>
-              <span className="capitalize">Macintosh HD / {getFolderLabel(infoItem.parentId, lang, infoItem.parentId)}</span>
+              <span className="break-all">
+                {infoItem.androidPath
+                  ? infoItem.androidPath
+                  : `Macintosh HD / ${getFolderLabel(infoItem.parentId, lang, infoItem.parentId)}`}
+              </span>
               <span className="text-neutral-500">{t.modified}</span>
               <span>{infoItem.modified}</span>
             </div>
@@ -1879,12 +2327,10 @@ export const FinderApp: React.FC<FinderAppProps> = ({
                 type="button"
                 onClick={() => {
                   if (folderPicker.mode === 'move') {
-                    folderPicker.ids.forEach((id) => onMoveFile?.(id, pickerDestId));
+                    folderPicker.ids.forEach((id) => moveAction(id, pickerDestId));
                     setSelectedIds([]);
-                  } else if (onCopyFile) {
-                    folderPicker.ids.forEach((id) => onCopyFile(id, pickerDestId));
                   } else {
-                    folderPicker.ids.forEach((id) => onDuplicateFile(id));
+                    folderPicker.ids.forEach((id) => copyAction(id, pickerDestId));
                   }
                   setFolderPicker(null);
                 }}
