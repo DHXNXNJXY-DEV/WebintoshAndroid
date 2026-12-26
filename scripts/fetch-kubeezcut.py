@@ -213,8 +213,18 @@ def patch_repo(repo_dir: str) -> None:
     s = open(vc_p, encoding="utf-8").read()
     s = re.sub(r"sourcemap\s*:\s*true", "sourcemap: false", s)
     s = re.sub(r"minify\s*:\s*['\"]terser['\"]", "minify: 'esbuild'", s)
-    s = re.sub(r"^\s*import\s+.*seoPlugin.*from\s+['\"][^'\"]+['\"];?\s*\n", "", s, flags=re.MULTILINE)
-    s = re.sub(r"seoPlugin\([^)]*\),?\s*", "", s)
+    s = re.sub(
+        r"^\s*import\s+(?:\{[^}]*\}|[^\n;]*)\s+from\s+['\"]\./src/content/(?:blog-posts|seo-prerender)['\"];?\s*\n",
+        "",
+        s,
+        flags=re.MULTILINE,
+    )
+    s = re.sub(
+        r"function\s+seoPlugin\s*\([^)]*\)\s*(?::\s*Plugin\s*)?\{[\s\S]*?\n\}",
+        "function seoPlugin(_siteUrl: string): Plugin {\n  return { name: 'seo-site-url-noop' }\n}",
+        s,
+    )
+    s = re.sub(r",\s*seoPlugin\([^()]*(?:\([^()]*\)[^()]*)*\)", "", s)
     if "minify:" not in s and "build: {" in s:
         s = s.replace("build: {", "build: {\n    minify: 'esbuild',", 1)
     if "base: './'" not in s:

@@ -1,1 +1,0 @@
-new Proxy({},{get(r,e){throw new Error(`Module "worker_threads" has been externalized for browser compatibility. Cannot access "worker_threads.${e}" in client code.  See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`)}});

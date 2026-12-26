@@ -1,8 +1,16 @@
 node_modules/
 build/
 dist/
+server.js
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
+__pycache__/
+*.pyc
+public/kubeezcut/
+android/build/
+android/.gradle/
+android/Webintosh.apk
+android/app/src/main/assets/web/
