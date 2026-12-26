@@ -108,10 +108,116 @@ fi
 echo "[1/6] Generating Android launcher icons via Pure Python PNG generator..."
 mkdir -p "$BUILD_DIR/gen" "$BUILD_DIR/obj" "$BUILD_DIR/compiled_res" "$BUILD_DIR/dex" "$APK_OUT_DIR"
 
-python3 - "$RES_DIR" << 'PYEOF'
-import os, sys, struct, zlib
+python3 - "$RES_DIR" "$ROOT_DIR/public/assets/aistudio/Apple_ixANenuRty_lowResPng-1b6c364d19_fb0d5e80.png" << 'PYEOF'
+import os, sys, struct, zlib, math
 
 res_dir = sys.argv[1]
+src_png = sys.argv[2]
+
+def load_png_rgba(path):
+    with open(path, "rb") as f:
+        f.read(8)
+        palette = []
+        transparency = []
+        idat = b""
+        w, h = 0, 0
+        while True:
+            hdr = f.read(8)
+            if not hdr: break
+            chunk_len, tag = struct.unpack("!I4s", hdr)
+            data = f.read(chunk_len)
+            f.read(4)
+            if tag == b"IHDR":
+                w, h = struct.unpack("!2I", data[:8])
+            elif tag == b"PLTE":
+                for i in range(0, len(data), 3):
+                    palette.append((data[i], data[i+1], data[i+2]))
+            elif tag == b"tRNS":
+                transparency = list(data)
+            elif tag == b"IDAT":
+                idat += data
+            elif tag == b"IEND":
+                break
+    raw = zlib.decompress(idat)
+    stride = 1 + w
+    rgba = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            idx = raw[y * stride + 1 + x]
+            r, g, b = palette[idx]
+            a = transparency[idx] if idx < len(transparency) else 255
+            pos = (y * w + x) * 4
+            rgba[pos] = r
+            rgba[pos+1] = g
+            rgba[pos+2] = b
+            rgba[pos+3] = a
+    return w, h, rgba
+
+src_w, src_h, src_rgba = load_png_rgba(src_png)
+
+def resample_rgba(target_w, target_h, round_mask=False):
+    out = bytearray(target_w * target_h * 4)
+    cx = (target_w - 1) / 2.0
+    cy = (target_h - 1) / 2.0
+    radius = min(target_w, target_h) / 2.0
+
+    scale_x = src_w / float(target_w)
+    scale_y = src_h / float(target_h)
+
+    for ty in range(target_h):
+        sy = ty * scale_y
+        sy0 = int(math.floor(sy))
+        sy1 = min(sy0 + 1, src_h - 1)
+        fy = sy - sy0
+        for tx in range(target_w):
+            sx = tx * scale_x
+            sx0 = int(math.floor(sx))
+            sx1 = min(sx0 + 1, src_w - 1)
+            fx = sx - sx0
+
+            p00 = (sy0 * src_w + sx0) * 4
+            p10 = (sy0 * src_w + sx1) * 4
+            p01 = (sy1 * src_w + sx0) * 4
+            p11 = (sy1 * src_w + sx1) * 4
+
+            w00 = (1.0 - fx) * (1.0 - fy)
+            w10 = fx * (1.0 - fy)
+            w01 = (1.0 - fx) * fy
+            w11 = fx * fy
+
+            r = int(src_rgba[p00]*w00 + src_rgba[p10]*w10 + src_rgba[p01]*w01 + src_rgba[p11]*w11)
+            g = int(src_rgba[p00+1]*w00 + src_rgba[p10+1]*w10 + src_rgba[p01+1]*w01 + src_rgba[p11+1]*w11)
+            b = int(src_rgba[p00+2]*w00 + src_rgba[p10+2]*w10 + src_rgba[p01+2]*w01 + src_rgba[p11+2]*w11)
+            a = int(src_rgba[p00+3]*w00 + src_rgba[p10+3]*w10 + src_rgba[p01+3]*w01 + src_rgba[p11+3]*w11)
+
+            if round_mask:
+                dist = math.hypot(tx - cx, ty - cy)
+                if dist > radius:
+                    a = 0
+                elif dist > radius - 1.0:
+                    a = int(a * (radius - dist))
+
+            pos = (ty * target_w + tx) * 4
+            out[pos] = max(0, min(255, r))
+            out[pos+1] = max(0, min(255, g))
+            out[pos+2] = max(0, min(255, b))
+            out[pos+3] = max(0, min(255, a))
+    return out
+
+def encode_png(width, height, rgba_data):
+    def png_chunk(tag, data):
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        start = y * width * 4
+        raw.extend(rgba_data[start:start + width * 4])
+
+    compressed = zlib.compress(bytes(raw), 9)
+    ihdr = struct.pack("!2I5B", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr) + png_chunk(b"IDAT", compressed) + png_chunk(b"IEND", b"")
+
 sizes = {
     "mipmap-mdpi": 48,
     "mipmap-hdpi": 72,
@@ -120,35 +226,15 @@ sizes = {
     "mipmap-xxxhdpi": 192,
 }
 
-def make_png(width, height, color_func):
-    def png_chunk(tag, data):
-        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-    
-    raw = bytearray()
-    for y in range(height):
-        raw.append(0)
-        for x in range(width):
-            r, g, b, a = color_func(x, y)
-            raw.extend(struct.pack("4B", r, g, b, a))
-            
-    compressed = zlib.compress(bytes(raw), 9)
-    ihdr = struct.pack("!2I5B", width, height, 8, 6, 0, 0, 0)
-    
-    return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr) + png_chunk(b"IDAT", compressed) + png_chunk(b"IEND", b"")
-
 for folder, px in sizes.items():
     out_folder = os.path.join(res_dir, folder)
     os.makedirs(out_folder, exist_ok=True)
-    
-    def finder_color(x, y):
-        # macOS Finder blue color scheme
-        return (25, 118, 210, 255)
-        
-    png_data = make_png(px, px, finder_color)
+    std_data = encode_png(px, px, resample_rgba(px, px, round_mask=False))
+    rnd_data = encode_png(px, px, resample_rgba(px, px, round_mask=True))
     with open(os.path.join(out_folder, "ic_launcher.png"), "wb") as f:
-        f.write(png_data)
+        f.write(std_data)
     with open(os.path.join(out_folder, "ic_launcher_round.png"), "wb") as f:
-        f.write(png_data)
+        f.write(rnd_data)
 PYEOF
 
 echo "[2/6] Compiling Android resources with aapt2..."
@@ -195,7 +281,7 @@ PYEOF
 
 "$BUILD_TOOLS/zipalign" -f -p 4 "$BUILD_DIR/app-unaligned.apk" "$BUILD_DIR/app-aligned.apk"
 
-echo "[6/6] Signing APK..."
+echo "[6/6] Signing APK (v1 + v2 + v3 schemes)..."
 KEYSTORE="$ANDROID_DIR/release-debug.keystore"
 if [ ! -f "$KEYSTORE" ]; then
   "$JAVA_HOME/bin/keytool" -genkeypair -v \
@@ -204,7 +290,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -alias webintosh \
     -keypass android123 \
     -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=macOS Catalina, OU=Webintosh, O=Webintosh, L=Cupertino, ST=CA, C=US" >/dev/null 2>&1
+    -dname "CN=Webintosh, OU=Webintosh Apps, O=Webintosh, C=US" >/dev/null 2>&1
 fi
 
 FINAL_APK="$APK_OUT_DIR/Webintosh.apk"
@@ -214,6 +300,10 @@ ROOT_ANDROID_APK="$ANDROID_DIR/Webintosh.apk"
   --ks-pass pass:android123 \
   --ks-key-alias webintosh \
   --key-pass pass:android123 \
+  --v1-signing-enabled true \
+  --v2-signing-enabled true \
+  --v3-signing-enabled true \
+  --v4-signing-enabled false \
   --out "$FINAL_APK" \
   "$BUILD_DIR/app-aligned.apk"
 

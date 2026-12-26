@@ -449,19 +449,9 @@ public class MainActivity extends Activity {
                     if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) needCam = true;
                     if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) needMic = true;
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    Set<String> missing = new HashSet<>();
-                    if (needCam && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                        missing.add(Manifest.permission.CAMERA);
-                    }
-                    if (needMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                        missing.add(Manifest.permission.RECORD_AUDIO);
-                    }
-                    if (!missing.isEmpty()) {
-                        pendingWebPermission = request;
-                        requestPermissions(missing.toArray(new String[0]), REQ_MEDIA_PERMS);
-                        return;
-                    }
+                if (needCam || needMic) {
+                    request.deny();
+                    return;
                 }
                 request.grant(resources);
             });
