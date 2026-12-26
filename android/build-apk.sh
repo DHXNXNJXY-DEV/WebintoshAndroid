@@ -10,22 +10,73 @@ JAVA_SRC="$ANDROID_DIR/app/src/main/java"
 BUILD_DIR="$ANDROID_DIR/build"
 APK_OUT_DIR="$BUILD_DIR/outputs/apk/release"
 
-JAVA_HOME="${JAVA_HOME:-/tmp/jdk17}"
-ANDROID_HOME="${ANDROID_HOME:-/tmp/android-sdk}"
-BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
-PLATFORM_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
-
-# Auto-provision JDK 17 & Android SDK if missing
-if [ ! -d "$JAVA_HOME" ]; then
-  echo "Provisioning Temurin JDK 17..."
-  mkdir -p "$JAVA_HOME"
-  curl -sSL "https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk17.tar.gz
-  tar -xzf /tmp/jdk17.tar.gz -C "$JAVA_HOME" --strip-components=1
-  rm -f /tmp/jdk17.tar.gz
+# 1. Resolve JAVA_HOME & javac
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "${JAVA_HOME:-}/bin/javac" ]; then
+  if command -v javac >/dev/null 2>&1; then
+    JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+  elif [ -d "/tmp/jdk17" ] && [ -x "/tmp/jdk17/bin/javac" ]; then
+    JAVA_HOME="/tmp/jdk17"
+  fi
 fi
 
-if [ ! -f "$BUILD_TOOLS/aapt2" ] || [ ! -f "$PLATFORM_JAR" ]; then
-  echo "Provisioning Android SDK commandlinetools & platform-34..."
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "${JAVA_HOME:-}/bin/javac" ]; then
+  echo "Provisioning Temurin JDK 17 to /tmp/jdk17..."
+  mkdir -p /tmp/jdk17
+  curl -sSL "https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk17.tar.gz
+  tar -xzf /tmp/jdk17.tar.gz -C /tmp/jdk17 --strip-components=1
+  rm -f /tmp/jdk17.tar.gz
+  JAVA_HOME="/tmp/jdk17"
+fi
+export JAVA_HOME
+export PATH="$JAVA_HOME/bin:$PATH"
+
+# 2. Resolve Android SDK, Build-Tools, and android.jar
+BUILD_TOOLS=""
+PLATFORM_JAR=""
+
+CANDIDATE_SDKS=(
+  "${ANDROID_HOME:-}"
+  "${ANDROID_SDK_ROOT:-}"
+  "/usr/local/lib/android/sdk"
+  "/opt/android-sdk"
+  "$HOME/Android/Sdk"
+  "/tmp/android-sdk"
+)
+
+for sdk in "${CANDIDATE_SDKS[@]}"; do
+  [ -z "$sdk" ] && continue
+  [ ! -d "$sdk" ] && continue
+
+  if [ -d "$sdk/build-tools" ]; then
+    for bt in $(ls -td "$sdk/build-tools/"* 2>/dev/null); do
+      if [ -x "$bt/aapt2" ] && [ -x "$bt/zipalign" ] && [ -f "$bt/d8" ] && [ -f "$bt/apksigner" ]; then
+        BUILD_TOOLS="$bt"
+        break
+      fi
+    done
+  fi
+
+  if [ -f "$sdk/platforms/android-34/android.jar" ]; then
+    PLATFORM_JAR="$sdk/platforms/android-34/android.jar"
+  elif [ -d "$sdk/platforms" ]; then
+    for pf in $(ls -td "$sdk/platforms/android-"* 2>/dev/null); do
+      if [ -f "$pf/android.jar" ]; then
+        PLATFORM_JAR="$pf/android.jar"
+        break
+      fi
+    done
+  fi
+
+  if [ -n "$BUILD_TOOLS" ] && [ -n "$PLATFORM_JAR" ]; then
+    ANDROID_HOME="$sdk"
+    break
+  fi
+done
+
+# If either tool is missing, provision Android SDK into a guaranteed writable directory
+if [ -z "$BUILD_TOOLS" ] || [ -z "$PLATFORM_JAR" ]; then
+  ANDROID_HOME="/tmp/android-sdk"
+  echo "Provisioning Android SDK to $ANDROID_HOME..."
   mkdir -p "$ANDROID_HOME/cmdline-tools"
   if [ ! -d "$ANDROID_HOME/cmdline-tools/latest" ]; then
     curl -sSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
@@ -33,12 +84,26 @@ if [ ! -f "$BUILD_TOOLS/aapt2" ] || [ ! -f "$PLATFORM_JAR" ]; then
     mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
     rm -f /tmp/cmdline-tools.zip
   fi
-  export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+  export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
   yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
-  sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0" >/dev/null 2>&1
+  sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0"
+  BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+  PLATFORM_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
 fi
 
-export PATH="$JAVA_HOME/bin:$BUILD_TOOLS:$PATH"
+export ANDROID_HOME
+export PATH="$BUILD_TOOLS:$PATH"
+
+echo "Configured environment:"
+echo "  JAVA_HOME: $JAVA_HOME"
+echo "  ANDROID_HOME: $ANDROID_HOME"
+echo "  BUILD_TOOLS: $BUILD_TOOLS"
+echo "  PLATFORM_JAR: $PLATFORM_JAR"
+
+# Synchronize web assets if dist is present
+if [ -d "$ROOT_DIR/dist" ] && [ -f "$ROOT_DIR/android/scripts/bundle_offline_assets.py" ]; then
+  python3 "$ROOT_DIR/android/scripts/bundle_offline_assets.py"
+fi
 
 echo "[1/6] Generating Android launcher icons via Pure Python PNG generator..."
 mkdir -p "$BUILD_DIR/gen" "$BUILD_DIR/obj" "$BUILD_DIR/compiled_res" "$BUILD_DIR/dex" "$APK_OUT_DIR"

@@ -52,31 +52,36 @@ def bundle_google_fonts() -> None:
     os.makedirs(fonts_dir, exist_ok=True)
     local_css_path = os.path.join(fonts_dir, "google-fonts.css")
     if os.path.isfile(local_css_path) and len(os.listdir(fonts_dir)) > 10:
-        url_to_local = {}
         print(f"[2/4] Reusing {len(os.listdir(fonts_dir)) - 1} cached offline font files -> {fonts_dir}")
     else:
-        css_url = "https://fonts.googleapis.com/css2?family=Dancing+Script:wght@500;600;700&family=Klee+One:wght@400;600&display=swap"
-        css_text = fetch_bytes(css_url).decode("utf-8")
+        try:
+            css_url = "https://fonts.googleapis.com/css2?family=Dancing+Script:wght@500;600;700&family=Klee+One:wght@400;600&display=swap"
+            css_text = fetch_bytes(css_url).decode("utf-8")
 
-        font_urls = sorted(set(re.findall(r"url\((https://fonts\.gstatic\.com/[^)]+)\)", css_text)))
-        url_to_local = {}
-        for idx, furl in enumerate(font_urls):
-            ext = os.path.splitext(urllib.parse.urlparse(furl).path)[1] or ".woff2"
-            fname = f"font_{idx:02d}{ext}"
-            out_f = os.path.join(fonts_dir, fname)
-            if not (os.path.isfile(out_f) and os.path.getsize(out_f) > 0):
-                data = fetch_bytes(furl)
-                with open(out_f, "wb") as f:
-                    f.write(data)
-            url_to_local[furl] = f"./{fname}"
+            font_urls = sorted(set(re.findall(r"url\((https://fonts\.gstatic\.com/[^)]+)\)", css_text)))
+            url_to_local = {}
+            for idx, furl in enumerate(font_urls):
+                ext = os.path.splitext(urllib.parse.urlparse(furl).path)[1] or ".woff2"
+                fname = f"font_{idx:02d}{ext}"
+                out_f = os.path.join(fonts_dir, fname)
+                if not (os.path.isfile(out_f) and os.path.getsize(out_f) > 0):
+                    data = fetch_bytes(furl)
+                    with open(out_f, "wb") as f:
+                        f.write(data)
+                url_to_local[furl] = f"./{fname}"
 
-        local_css = css_text
-        for furl, rel in url_to_local.items():
-            local_css = local_css.replace(furl, rel)
+            local_css = css_text
+            for furl, rel in url_to_local.items():
+                local_css = local_css.replace(furl, rel)
 
-        with open(local_css_path, "w", encoding="utf-8") as f:
-            f.write(local_css)
-        print(f"[2/4] Bundled {len(url_to_local)} offline font files -> {fonts_dir}")
+            with open(local_css_path, "w", encoding="utf-8") as f:
+                f.write(local_css)
+            print(f"[2/4] Bundled {len(url_to_local)} offline font files -> {fonts_dir}")
+        except Exception as e:
+            print(f"[2/4] Font bundling note ({e}); using existing font assets.")
+            if not os.path.isfile(local_css_path):
+                with open(local_css_path, "w", encoding="utf-8") as f:
+                    f.write("/* offline fallback */\n")
 
     # Patch ONLY Android's copy of index.html for 100% offline fonts & strict no-zoom viewport
     idx_path = os.path.join(WEB_OUT, "index.html")
